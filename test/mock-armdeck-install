@@ -1,0 +1,88 @@
+#!/bin/sh
+# Mock armdeck-install for GUI development.  Not for real installs.
+cmd="$1"; shift
+[ -n "${MOCK_LOG:-}" ] && printf '%s %s\n' "$cmd" "$*" >> "$MOCK_LOG"
+case "$cmd" in
+  disks)
+    cat <<'JSON'
+{"disks":[
+ {"path":"/dev/sda","bus":"ufs","model":"UFS 3.1 128G","serial":"0x1234ABCD","size_bytes":137438953472,"removable":false,"mounted":false,"is_root":false,"has_userdata":true,"userdata":"/dev/sda49","installed":false,"recommended":true,"warnings":""},
+ {"path":"/dev/sdb","bus":"sd","model":"SDXC 64G","serial":"0xSDCARD","size_bytes":68719476736,"removable":true,"mounted":false,"is_root":false,"has_userdata":true,"userdata":"/dev/sdb49","installed":false,"recommended":false,"warnings":"removable"}
+]}
+JSON
+    ;;
+  probe)
+    if [ "${MOCK_PROBE_FAIL:-0}" = 1 ]; then echo "mock probe failure" >&2; exit 3; fi
+    cat <<'JSON'
+{"target":{"path":"/dev/sda","bus":"ufs","model":"UFS 3.1 128G","serial":"0x1234ABCD","size_bytes":137438953472,"tail_end":249999999},
+ "userdata":{"path":"/dev/sda49","start":123456,"sectors":200000000},
+ "installed":false,
+ "sd":{"path":"/dev/mmcblk1","esp":"/dev/mmcblk1p1","system":"/dev/mmcblk1p2","data":"/dev/mmcblk1p3"},
+ "system_image":{"path":"/mnt/sd/ARMDECKSYS","bytes":3221225472},
+ "boot_source":{"path":"/mnt/sd/ARMDECK","bytes":40000000},
+ "defaults":{"esp_size":"512M","system_size":"3G","data_size":"16G"},
+ "constraints":{"min_esp_bytes":134217728,"min_system_bytes":3758096384,"min_data_bytes":4294967296,"min_userdata_bytes":8589934592},
+ "missing_tools":""}
+JSON
+    ;;
+  plan)
+    loc=keep; tz=keep; sess=keep; host=keep; auto=keep
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --locale) loc=$2; shift 2 ;;
+        --timezone) tz=$2; shift 2 ;;
+        --session) sess=$2; shift 2 ;;
+        --hostname) host=$2; shift 2 ;;
+        --autologin) auto=1; shift ;;
+        *) shift ;;
+      esac
+    done
+    printf '{"target":"/dev/sda","esp_size_bytes":536870912,"system_size_bytes":3221225472,"data_size_bytes":17179869184,"userdata_size_bytes":96000000000,' 
+    cat <<'JSON'
+
+ "partitions":[
+  {"number":49,"name":"userdata","start":123456,"end":175000000,"type":"0700"},
+  {"number":51,"name":"ARMDECK_ESP","start":175000001,"end":176048384,"type":"EF00"},
+  {"number":52,"name":"ARMDECK","start":176048385,"end":182341632,"type":"0700"},
+  {"number":53,"name":"ARMDECK_DATA","start":182341633,"end":215900160,"type":"8300"}],
+ "serial":"0x1234ABCD","bus":"ufs","tail_end":249999999,
+JSON
+    printf '"customize":{"locale":"%s","timezone":"%s","session":"%s","hostname":"%s","autologin":"%s"},\n' "$loc" "$tz" "$sess" "$host" "$auto"
+    printf '"warnings":[]}\n'
+    ;;
+  install)
+    trap '[ -n "${MOCK_LOG:-}" ] && echo "cancelled" >> "$MOCK_LOG"; exit 143' TERM INT
+    echo '{"event":"step","id":"write-test","state":"start"}'
+    sleep 0.2
+    echo '{"event":"step","id":"write-test","state":"done"}'
+    echo '{"event":"backup","path":"/mnt/sd/armdeck-install-backup/mock"}'
+    echo '{"event":"step","id":"partition","state":"start"}'
+    sleep 0.2
+    echo '{"event":"step","id":"partition","state":"done"}'
+    echo '{"event":"step","id":"format","state":"start"}'
+    sleep 0.2
+    echo '{"event":"step","id":"format","state":"done"}'
+    echo '{"event":"step","id":"copy-system","state":"start"}'
+    [ "${MOCK_SLOW:-0}" = 1 ] && sleep 8
+    for p in 0 25 50 75 100; do
+      echo "{\"event\":\"progress\",\"id\":\"copy-system\",\"percent\":$p,\"bytes\":0,\"total\":3221225472}"
+      sleep 0.3
+    done
+    echo '{"event":"step","id":"copy-system","state":"done"}'
+    if [ "${MOCK_CUSTOMIZE:-0}" = 1 ]; then
+      echo '{"event":"step","id":"customize","state":"start"}'
+      echo '{"event":"customize","locale":"en_US.UTF-8","timezone":"UTC","session":"taiji-wayland.desktop","hostname":"testdeck","autologin":"keep"}'
+      echo '{"event":"step","id":"customize","state":"done"}'
+    fi
+    echo '{"event":"step","id":"verify","state":"start"}'
+    sleep 0.2
+    echo '{"event":"step","id":"verify","state":"done"}'
+    if [ "${MOCK_INSTALL_FAIL:-0}" = 1 ]; then
+      echo '{"event":"error","code":5,"message":"mock write failure"}'
+      exit 5
+    fi
+    echo '{"event":"done","code":0,"backup":"/mnt/sd/armdeck-install-backup/mock"}'
+    ;;
+  verify) echo '{"event":"verify","ok":true,"esp":"/dev/sda51","system":"/dev/sda52","data":"/dev/sda53"}' ;;
+  *) echo "mock: unsupported $cmd" >&2; exit 2 ;;
+esac

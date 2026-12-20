@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=安装到内置存储
+Name[en]=Install to Internal Storage
+Comment=Install ArmDeck to the internal eMMC/UFS/NVMe storage
+Comment[en]=Install ArmDeck to the internal eMMC/UFS/NVMe storage
+Exec=armdeck-install-gui
+Icon=system-software-install
+Terminal=false
+Categories=System;Settings;
+Keywords=install;internal;emmc;ufs;nvme;armdeck;

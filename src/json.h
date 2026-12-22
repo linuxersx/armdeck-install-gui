@@ -91,11 +91,29 @@ private:
         else if (cp <= 0x7FF) {
             out.push_back((char)(0xC0 | (cp >> 6)));
             out.push_back((char)(0x80 | (cp & 0x3F)));
-        } else {
+        } else if (cp <= 0xFFFF) {
             out.push_back((char)(0xE0 | (cp >> 12)));
             out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
             out.push_back((char)(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back((char)(0xF0 | (cp >> 18)));
+            out.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back((char)(0x80 | (cp & 0x3F)));
         }
+    }
+    bool hex4(unsigned &cp) {
+        if (p_ + 4 > t_.size()) return false;
+        cp = 0;
+        for (int i = 0; i < 4; i++) {
+            char h = t_[p_++];
+            cp <<= 4;
+            if (h >= '0' && h <= '9') cp |= (unsigned)(h - '0');
+            else if (h >= 'a' && h <= 'f') cp |= (unsigned)(h - 'a' + 10);
+            else if (h >= 'A' && h <= 'F') cp |= (unsigned)(h - 'A' + 10);
+            else return false;
+        }
+        return true;
     }
     bool string(std::string &out) {
         skip();
@@ -118,15 +136,18 @@ private:
                 case 'r': out.push_back('\r'); break;
                 case 't': out.push_back('\t'); break;
                 case 'u': {
-                    if (p_ + 4 > t_.size()) return false;
                     unsigned cp = 0;
-                    for (int i = 0; i < 4; i++) {
-                        char h = t_[p_++];
-                        cp <<= 4;
-                        if (h >= '0' && h <= '9') cp |= (unsigned)(h - '0');
-                        else if (h >= 'a' && h <= 'f') cp |= (unsigned)(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F') cp |= (unsigned)(h - 'A' + 10);
-                        else return false;
+                    if (!hex4(cp)) return false;
+                    if (cp >= 0xD800 && cp <= 0xDBFF) {
+                        if (p_ + 2 > t_.size() || t_[p_] != '\\' || t_[p_ + 1] != 'u')
+                            return false;
+                        p_ += 2;
+                        unsigned lo = 0;
+                        if (!hex4(lo)) return false;
+                        if (lo < 0xDC00 || lo > 0xDFFF) return false;
+                        cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
+                    } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                        return false;
                     }
                     appendUtf8(out, cp);
                     break;
@@ -136,7 +157,9 @@ private:
         }
         return false;
     }
-    bool value(Json &out) {
+    bool value(Json &out, int depth = 0) {
+        static const int kMaxDepth = 128;
+        if (depth > kMaxDepth) return false;
         skip();
         if (p_ >= t_.size()) return false;
         char c = t_[p_];
@@ -151,7 +174,7 @@ private:
                 if (!string(k)) return false;
                 if (!eat(':')) return false;
                 Json v;
-                if (!value(v)) return false;
+                if (!value(v, depth + 1)) return false;
                 out.obj[k] = std::move(v);
                 skip();
                 if (eat('}')) return true;
@@ -166,7 +189,7 @@ private:
             if (eat(']')) return true;
             for (;;) {
                 Json v;
-                if (!value(v)) return false;
+                if (!value(v, depth + 1)) return false;
                 out.arr.push_back(std::move(v));
                 skip();
                 if (eat(']')) return true;

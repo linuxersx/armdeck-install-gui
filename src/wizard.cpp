@@ -12,10 +12,12 @@
 #include <fstream>
 #include <sstream>
 #include <fcntl.h>
+#include <csignal>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace {
@@ -262,20 +264,23 @@ Wizard::Wizard(int width, int height, lv_font_t *font_small, lv_font_t *font_bod
             lv_textarea_set_text(m_log, m_log_text.c_str());
             lv_textarea_set_cursor_pos(m_log, LV_TEXTAREA_CURSOR_LAST);
         },
-        [this](int code, bool cancelled) {
+        [this](int code, bool cancelled, uint64_t generation) {
+            if (generation != m_install_gen) return;
             m_installing = false;
-            if (m_retryPending) {
-                m_retryPending = false;
-                retryInstall();
-                return;
-            }
             if (m_done) return;
             if (cancelled) {
+                m_retryPending = false;
+                if (m_overlay_open) closeOverlay();
                 m_lastError = "安装已取消";
                 m_lastErrorCode = 0;
                 if (m_install_step) lv_label_set_text(m_install_step, m_lastError.c_str());
                 setPage(PageConfirm);
                 notify("安装已取消", "安装器已终止，临时挂载由安装器清理。\n需要继续时请重新输入 serial 开始安装。");
+                return;
+            }
+            if (m_retryPending) {
+                m_retryPending = false;
+                retryInstall();
                 return;
             }
             if (code != 0) {
@@ -297,6 +302,14 @@ Wizard::Wizard(int width, int height, lv_font_t *font_small, lv_font_t *font_bod
 
 Wizard::~Wizard()
 {
+    m_cli.setCallbacks(nullptr, nullptr, nullptr);
+    if (m_cli.installRunning()) m_cli.cancelInstall();
+    m_cli.stopAndWait(1500);
+    if (m_reboot_pid > 0) {
+        int st = 0;
+        waitpid(m_reboot_pid, &st, WNOHANG);
+        m_reboot_pid = -1;
+    }
     if (m_osk_visible || m_osk_fd >= 0) oskHide();
     oskClose();
     if (m_overlay && lv_obj_is_valid(m_overlay)) lv_obj_del(m_overlay);
@@ -448,9 +461,9 @@ void Wizard::clickObject(lv_obj_t *obj)
     if (idx < 0) return;
     m_focus_idx = idx;
     applyFocus();
-    FocusItem &it = m_focus[idx];
-    if (!it.enabled) return;
-    if (it.on_ok) m_pending.push_back(it.on_ok);
+    if (!m_focus[idx].enabled) return;
+    std::function<void()> cb = m_focus[idx].on_ok;
+    if (cb) m_pending.push_back(std::move(cb));
 }
 
 int Wizard::focusIndexByObj(lv_obj_t *obj) const
@@ -464,16 +477,19 @@ void Wizard::activateIndex(int idx)
 {
     if (idx < 0 || idx >= (int)m_focus.size()) return;
     m_focus_idx = idx;
-    FocusItem &it = m_focus[idx];
-    if (!it.enabled) return;
-    if (it.on_ok) it.on_ok();
+    if (!m_focus[idx].enabled) return;
+    /* Copy before invoking: the callback may rebuild m_focus or close an
+     * overlay that owns this std::function. */
+    std::function<void()> cb = m_focus[idx].on_ok;
+    if (cb) cb();
 }
 
 void Wizard::adjustIndex(int idx, int dir)
 {
     if (idx < 0 || idx >= (int)m_focus.size()) return;
-    FocusItem &it = m_focus[idx];
-    if (it.enabled && it.on_adj) it.on_adj(dir);
+    if (!m_focus[idx].enabled) return;
+    std::function<void(int)> cb = m_focus[idx].on_adj;
+    if (cb) cb(dir);
 }
 
 void Wizard::updateFocusEnabled(lv_obj_t *obj, bool enabled)
@@ -695,6 +711,7 @@ void Wizard::hideKeyboard()
 void Wizard::textInput(const char *text)
 {
     if (!text || !*text) return;
+    if (m_overlay_open) return;
     if (m_num_open) {
         numericInputText(text);
         return;
@@ -1476,7 +1493,7 @@ void Wizard::probeTarget()
     Json out;
     std::string err;
     std::vector<std::string> args = {"probe", "--target", target, "--json"};
-    if (!m_cli.runJson(args, &out, &err)) {
+    if (!m_cli.runJson(args, &out, &err, 60000)) {
         setBusy(false);
         notify("探测失败", err);
         return;
@@ -1540,7 +1557,7 @@ void Wizard::refreshPlan()
     args.insert(args.end(), pa.begin(), pa.end());
     Json out;
     std::string err;
-    if (!m_cli.runJson(args, &out, &err)) {
+    if (!m_cli.runJson(args, &out, &err, 60000)) {
         m_planOk = false;
         if (m_size_info) lv_label_set_text(m_size_info, ("布局计算失败：" + err).c_str());
         updateNav();
@@ -1605,7 +1622,7 @@ void Wizard::schedulePlan()
 
 void Wizard::startInstall()
 {
-    if (m_installing) return;
+    if (m_installing || m_cli.installRunning()) return;
     std::string target = selectedTarget();
     std::string token = m_confirm_text;
     if (target.empty() || token.empty()) return;
@@ -1615,6 +1632,12 @@ void Wizard::startInstall()
     args.insert(args.end(), sa.begin(), sa.end());
     std::vector<std::string> pa = personalArgs();
     args.insert(args.end(), pa.begin(), pa.end());
+    if (!m_cli.startInstall(args)) {
+        m_installing = false;
+        showInstallError(1, "无法启动安装器");
+        return;
+    }
+    m_install_gen = m_cli.generation();
     m_installing = true;
     m_done = false;
     m_errorShown = false;
@@ -1634,11 +1657,6 @@ void Wizard::startInstall()
     updateHeader();
     updateNav();
     if (m_step) lv_label_set_text(m_step, "第 7 / 7 步");
-    m_cli.startInstall(args);
-    if (!m_cli.installRunning()) {
-        m_installing = false;
-        showInstallError(1, "无法启动安装器");
-    }
 }
 
 void Wizard::resetInstallUi()
@@ -1673,6 +1691,7 @@ void Wizard::doCancelInstall()
 
 void Wizard::showDone()
 {
+    if (m_overlay_open) closeOverlay();
     m_done = true;
     m_installing = false;
     m_progress_val = 100;
@@ -1706,6 +1725,7 @@ void Wizard::showDone()
 
 void Wizard::showInstallError(int code, const std::string &message)
 {
+    if (m_overlay_open) closeOverlay();
     m_lastError = message;
     m_lastErrorCode = code;
     m_errorShown = true;
@@ -1738,6 +1758,7 @@ void Wizard::showInstallError(int code, const std::string &message)
 
 void Wizard::retryInstall()
 {
+    if (m_installing || m_cli.installRunning()) return;
     std::string target = selectedTarget();
     if (target.empty()) return;
     std::vector<std::string> args = {"install", "--target", target, "--yes",
@@ -1746,6 +1767,12 @@ void Wizard::retryInstall()
     args.insert(args.end(), sa.begin(), sa.end());
     std::vector<std::string> pa = personalArgs();
     args.insert(args.end(), pa.begin(), pa.end());
+    if (!m_cli.startInstall(args)) {
+        m_installing = false;
+        showInstallError(1, "无法启动安装器");
+        return;
+    }
+    m_install_gen = m_cli.generation();
     m_installing = true;
     m_done = false;
     m_errorShown = false;
@@ -1757,25 +1784,71 @@ void Wizard::retryInstall()
     if (m_progress_fill && m_progress) lv_obj_set_width(m_progress_fill, 1);
     if (m_progress_lbl) lv_label_set_text(m_progress_lbl, "0%");
     if (m_install_step) lv_label_set_text(m_install_step, "继续安装…");
-    m_cli.startInstall(args);
-    if (!m_cli.installRunning()) {
-        m_installing = false;
-        showInstallError(1, "无法启动安装器");
-    }
     updateNav();
 }
 
 void Wizard::rebootNow()
 {
+    if (m_reboot_pid > 0) return;
     pid_t pid = fork();
+    if (pid < 0) {
+        notify("重启失败", "无法执行系统重启命令。请手动重启。");
+        return;
+    }
     if (pid == 0) {
         setsid();
-        execlp("systemctl", "systemctl", "reboot", (char *)nullptr);
-        if (!InstallerCli::isRoot())
-            execlp("sudo", "sudo", "-n", "systemctl", "reboot", (char *)nullptr);
-        _exit(127);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        auto run = [](const char *exe, char *const argv[]) -> bool {
+            pid_t p = fork();
+            if (p < 0) return false;
+            if (p == 0) {
+                execvp(exe, argv);
+                _exit(127);
+            }
+            int st = 0;
+            pid_t w;
+            do {
+                w = waitpid(p, &st, 0);
+            } while (w < 0 && errno == EINTR);
+            return w == p && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+        };
+        bool ok = false;
+        if (InstallerCli::isRoot()) {
+            char *argv[] = {(char *)"systemctl", (char *)"reboot", (char *)nullptr};
+            ok = run("systemctl", argv);
+        } else {
+            char *argv1[] = {(char *)"systemctl", (char *)"reboot", (char *)nullptr};
+            ok = run("systemctl", argv1);
+            if (!ok) {
+                char *argv2[] = {(char *)"sudo", (char *)"-n", (char *)"systemctl",
+                                 (char *)"reboot", (char *)nullptr};
+                ok = run("sudo", argv2);
+            }
+        }
+        _exit(ok ? 0 : 1);
     }
-    if (pid < 0) notify("重启失败", "无法执行系统重启命令。请手动重启。");
+    m_reboot_pid = pid;
+    if (m_install_step) lv_label_set_text(m_install_step, "正在重启…");
+}
+
+void Wizard::checkRebootChild()
+{
+    if (m_reboot_pid <= 0) return;
+    int status = 0;
+    pid_t w = waitpid(m_reboot_pid, &status, WNOHANG);
+    if (w == 0) return;
+    if (w < 0 && errno == EINTR) return;
+    pid_t done = m_reboot_pid;
+    m_reboot_pid = -1;
+    if (w == done && !(WIFEXITED(status) && WEXITSTATUS(status) == 0)) {
+        notify("重启失败", "系统重启命令执行失败。请手动重启设备。");
+    }
 }
 
 void Wizard::showOverlay(const std::string &title, const std::string &text,
@@ -1783,6 +1856,8 @@ void Wizard::showOverlay(const std::string &title, const std::string &text,
                          std::function<void(int)> onResult)
 {
     closeOverlay();
+    if (m_num_open) cancelNumericEdit();
+    hideKeyboard();
     m_saved_focus = m_focus;
     m_saved_focus_idx = m_focus_idx;
     m_focus.clear();
@@ -1827,6 +1902,8 @@ void Wizard::openChoice(const std::string &title, const std::vector<std::string>
                         int current, std::function<void(int)> onPick)
 {
     closeOverlay();
+    if (m_num_open) cancelNumericEdit();
+    hideKeyboard();
     m_saved_focus = m_focus;
     m_saved_focus_idx = m_focus_idx;
     m_focus.clear();
@@ -1902,6 +1979,8 @@ void Wizard::closeOverlay()
     m_overlay = nullptr;
     m_overlayCard = nullptr;
     m_overlay_open = false;
+    m_overlay_choice = false;
+    m_overlay_result = nullptr;
     m_focus = std::move(m_saved_focus);
     m_focus_idx = m_saved_focus_idx;
     if (m_focus_idx >= (int)m_focus.size()) m_focus_idx = 0;
@@ -2299,6 +2378,7 @@ void Wizard::updateOskLayout(bool active)
 
 void Wizard::oskHandleLine(const std::string &line)
 {
+    if (m_overlay_open) return;
     if (line.rfind("TEXT ", 0) == 0) {
         std::string text = line.substr(5);
         if (m_num_open) {
@@ -2463,8 +2543,9 @@ void Wizard::onKey(int key, const char *text)
                 if (it.kind == FKind::Spin) {
                     int field = spinFieldByObj(it.obj);
                     if (field >= 0) startNumericEdit(field);
-                } else if (it.on_ok) {
-                    it.on_ok();
+                } else {
+                    std::function<void()> cb = it.on_ok;
+                    if (cb) cb();
                 }
             }
             return;
@@ -2498,8 +2579,10 @@ void Wizard::onKey(int key, const char *text)
         }
         if (key == K_OK) {
             if (m_focus_idx >= 0 && m_focus_idx < (int)m_focus.size() &&
-                m_focus[m_focus_idx].enabled && m_focus[m_focus_idx].on_ok)
-                m_focus[m_focus_idx].on_ok();
+                m_focus[m_focus_idx].enabled) {
+                std::function<void()> cb = m_focus[m_focus_idx].on_ok;
+                if (cb) cb();
+            }
             return;
         }
         return;
@@ -2553,6 +2636,7 @@ void Wizard::setControllerInfo(bool present, const std::string &name)
 
 void Wizard::tick()
 {
+    checkRebootChild();
     oskPoll();
     if (!m_osk_mode.empty() && (!m_osk_visible || !oskVisibleFileState())) {
         uint32_t now = lv_tick_get();

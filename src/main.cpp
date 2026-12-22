@@ -87,6 +87,7 @@ void on_signal(int sig)
     g_signal = sig;
     g_app.quit = true;
     g_app.exit_code = 128 + sig;
+    InstallerCli::requestShutdown();
 }
 
 uint32_t lv_tick_cb(void)
@@ -681,11 +682,21 @@ void handle_events()
                 g_app.quit = true;
                 break;
             case SDL_MOUSEMOTION:
+                if (SDL_GetTicks() < g_app.input_enable_ms) {
+                    g_app.pointer_down = false;
+                    g_app.pointer_latched = false;
+                    break;
+                }
                 g_app.pointer_x = ev.motion.x;
                 g_app.pointer_y = ev.motion.y;
                 g_app.pointer_valid = true;
                 break;
             case SDL_MOUSEBUTTONDOWN:
+                if (SDL_GetTicks() < g_app.input_enable_ms) {
+                    g_app.pointer_down = false;
+                    g_app.pointer_latched = false;
+                    break;
+                }
                 if (ev.button.button == SDL_BUTTON_LEFT) {
                     g_app.pointer_x = ev.button.x;
                     g_app.pointer_y = ev.button.y;
@@ -699,6 +710,11 @@ void handle_events()
                 else if (ev.wheel.y < 0) input_key(Wizard::K_DOWN);
                 break;
             case SDL_MOUSEBUTTONUP:
+                if (SDL_GetTicks() < g_app.input_enable_ms) {
+                    g_app.pointer_down = false;
+                    g_app.pointer_latched = false;
+                    break;
+                }
                 if (ev.button.button == SDL_BUTTON_LEFT) {
                     g_app.pointer_x = ev.button.x;
                     g_app.pointer_y = ev.button.y;
@@ -708,6 +724,11 @@ void handle_events()
             case SDL_FINGERDOWN:
             case SDL_FINGERMOTION:
             case SDL_FINGERUP: {
+                if (SDL_GetTicks() < g_app.input_enable_ms) {
+                    g_app.pointer_down = false;
+                    g_app.pointer_latched = false;
+                    break;
+                }
                 int wx = (int)(ev.tfinger.x * (float)g_app.w + 0.5f);
                 int wy = (int)(ev.tfinger.y * (float)g_app.h + 0.5f);
                 g_app.pointer_x = std::max(0, std::min(g_app.w - 1, wx));

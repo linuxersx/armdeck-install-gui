@@ -2,6 +2,7 @@
 #pragma once
 #include <lvgl.h>
 #include "installer_cli.h"
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -121,6 +122,7 @@ private:
     void closeOverlay();
     void doCancelInstall();
     void rebootNow();
+    void checkRebootChild();
     void startInstall();
 
     std::string selectedTarget() const;
@@ -193,6 +195,8 @@ private:
     bool m_done = false;
     bool m_errorShown = false;
     bool m_retryPending = false;
+    uint64_t m_install_gen = 0;
+    pid_t m_reboot_pid = -1;
     std::string m_backup;
     std::string m_lastError;
     int m_lastErrorCode = 0;

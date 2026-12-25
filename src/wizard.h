@@ -212,11 +212,15 @@ private:
     int m_session_idx = 0;
     std::string m_hostname;
     bool m_autologin = true;
+    bool m_copyHome = false;
+    bool m_cloneOverlay = false;
     lv_obj_t *m_locale_lbl = nullptr;
     lv_obj_t *m_tz_lbl = nullptr;
     lv_obj_t *m_session_lbl = nullptr;
     lv_obj_t *m_hostname_ta = nullptr;
     lv_obj_t *m_auto_lbl = nullptr;
+    lv_obj_t *m_copy_home_lbl = nullptr;
+    lv_obj_t *m_clone_overlay_lbl = nullptr;
     lv_obj_t *m_confirm_ta = nullptr;
     lv_obj_t *m_confirm_hint = nullptr;
     std::string m_confirm_text;

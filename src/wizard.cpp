@@ -831,6 +831,7 @@ void Wizard::buildPage()
     m_probe_summary = m_probe_warn = nullptr;
     m_locale_lbl = m_tz_lbl = m_session_lbl = nullptr;
     m_hostname_ta = m_auto_lbl = nullptr;
+    m_copy_home_lbl = m_clone_overlay_lbl = nullptr;
     m_esp_lbl = m_sys_lbl = m_data_lbl = nullptr;
     m_size_info = m_part_box = nullptr;
     m_confirm_ta = m_confirm_hint = nullptr;
@@ -1143,10 +1144,24 @@ void Wizard::buildPersonalPage(lv_obj_t *page)
             m_autologin = !m_autologin;
             if (m_auto_lbl) lv_label_set_text(m_auto_lbl, m_autologin ? "已开启  >" : "已关闭  >");
         });
+    m_copy_home_lbl = mk_selector_row(page, "复制用户数据（/home）",
+        m_copyHome ? "已开启" : "已关闭", [this]() {
+            m_copyHome = !m_copyHome;
+            if (m_copy_home_lbl)
+                lv_label_set_text(m_copy_home_lbl, m_copyHome ? "已开启  >" : "已关闭  >");
+        });
+    m_clone_overlay_lbl = mk_selector_row(page, "复制系统配置（overlay）",
+        m_cloneOverlay ? "已开启" : "已关闭", [this]() {
+            m_cloneOverlay = !m_cloneOverlay;
+            if (m_clone_overlay_lbl)
+                lv_label_set_text(m_clone_overlay_lbl, m_cloneOverlay ? "已开启  >" : "已关闭  >");
+        });
     lv_obj_t *note = mk_label(page,
         "自动登录默认开启；其余选项保持默认时，只写入 SDDM 自动登录配置（当前生产会话 taiji-compositor），ARMDECKSYS 原样复制。\n"
-        "系统语言只影响系统 locale；太极自己的界面语言在太极设置里切换。",
-        m_font_small, C_TEXT3, true);
+        "系统语言只影响系统 locale；太极自己的界面语言在太极设置里切换。\n"
+        "复制用户数据：从 SD 卡 ARMDECK_DATA 复制 /home 到内置存储，不复制或格式化原 Android userdata 分区；关闭时使用镜像自带干净 home。\n"
+        "复制系统配置：克隆 SD 卡 @overlay/upper，会带上旧系统配置，默认关闭。",
+        m_font_small, C_TEXT2, true);
     (void)note;
     mk_selector_row(page, "下一步", "进入分区大小", [this]() { doNext(); });
 }
@@ -1185,23 +1200,27 @@ void Wizard::buildConfirmPage(lv_obj_t *page)
                  o.integer("number"), o.str("name").c_str(), o.str("type").c_str());
         parts += line;
     }
-    std::string person = "全部保持镜像默认";
-    std::vector<std::string> pa = personalArgs();
-    if (!pa.empty()) {
-        std::string p;
-        for (size_t i = 0; i + 1 < pa.size(); i += 2) {
-            if (!p.empty()) p += "\n";
-            p += pa[i].substr(2) + " " + pa[i + 1];
-        }
-        if (std::find(pa.begin(), pa.end(), "--autologin") != pa.end()) {
-            if (!p.empty()) p += "\n";
-            p += "自动登录：开启";
-        } else if (std::find(pa.begin(), pa.end(), "--no-autologin") != pa.end()) {
-            if (!p.empty()) p += "\n";
-            p += "自动登录：关闭";
-        }
-        person = p;
-    }
+    std::string person;
+    auto addPerson = [&person](const std::string &line) {
+        if (!person.empty()) person += "\n";
+        person += line;
+    };
+    if (m_locale_idx == 1) addPerson("locale zh_CN.UTF-8");
+    else if (m_locale_idx == 2) addPerson("locale en_US.UTF-8");
+    if (m_tz_idx > 0 && m_tz_idx < (int)m_tz_values.size() &&
+        isZoneinfo(m_tz_values[m_tz_idx]))
+        addPerson("timezone " + m_tz_values[m_tz_idx]);
+    if (m_session_idx > 0 && m_session_idx < (int)m_session_values.size())
+        addPerson("session " + m_session_values[m_session_idx]);
+    if (!m_hostname.empty()) addPerson("hostname " + m_hostname);
+    addPerson(m_autologin ? "自动登录：开启" : "自动登录：关闭");
+    addPerson(m_copyHome
+                  ? "复制用户数据 /home：开启（从 SD 卡 ARMDECK_DATA 复制）"
+                  : "复制用户数据 /home：关闭（使用镜像默认干净 home）");
+    addPerson(m_cloneOverlay
+                  ? "复制系统配置 overlay：开启（会带上旧系统配置）"
+                  : "复制系统配置 overlay：关闭");
+    if (person.empty()) person = "全部保持镜像默认";
     bool removable = m_selected >= 0 && m_selected < (int)m_disks.size() && m_disks[m_selected].removable;
     std::string summary;
     summary += "目标盘  " + t.str("path") + "  " + t.str("model") +
@@ -1529,6 +1548,8 @@ std::vector<std::string> Wizard::personalArgs() const
     if (!m_hostname.empty()) { a.push_back("--hostname"); a.push_back(m_hostname); }
     if (m_autologin) a.push_back("--autologin");
     else a.push_back("--no-autologin");
+    a.push_back(m_copyHome ? "--copy-home" : "--no-copy-home");
+    a.push_back(m_cloneOverlay ? "--clone-overlay" : "--no-clone-overlay");
     return a;
 }
 
@@ -2085,6 +2106,12 @@ void Wizard::adjustPersonalRow(int dir)
     } else if (isParentOf(m_auto_lbl)) {
         m_autologin = !m_autologin;
         lv_label_set_text(m_auto_lbl, m_autologin ? "已开启  >" : "已关闭  >");
+    } else if (isParentOf(m_copy_home_lbl)) {
+        m_copyHome = !m_copyHome;
+        lv_label_set_text(m_copy_home_lbl, m_copyHome ? "已开启  >" : "已关闭  >");
+    } else if (isParentOf(m_clone_overlay_lbl)) {
+        m_cloneOverlay = !m_cloneOverlay;
+        lv_label_set_text(m_clone_overlay_lbl, m_cloneOverlay ? "已开启  >" : "已关闭  >");
     }
     updateNav();
 }

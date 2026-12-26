@@ -18,14 +18,19 @@ other ArmDeck GUI components.
 1. `disks --json` — pick an internal disk that is not removable, not the
    running system, not mounted, has `userdata`, and is not installed.
 2. `probe --target DEV --json` — target, SD source, system image and
-   `constraints` (partition size floors).
+   `constraints` (partition size floors).  The fixed layout creates two
+   partitions after the retained front `userdata`: `ESP` and `ARMDECK`
+   (btrfs with system and data); the legacy `system_size` field is `0G`
+   and ignored.
 3. Personalisation — system locale, timezone, default Wayland session,
    optional hostname and autologin.  Locale/timezone/session/hostname default
    to "keep the image default"; autologin defaults to on for the production
    Taiji session (`taiji-compositor.desktop`), and toggling it off passes
    `--no-autologin` so the installer writes an explicit SDDM override.
-4. Sizes — ESP / ARMDECK / DATA; every change re-runs `plan`, and the GUI
-   displays the real `partitions[].number` from `plan`.
+4. Sizes — ESP and ARMDECK (btrfs, containing the system image and data);
+   every change re-runs `plan` with `--esp-size` / `--data-size` only (the
+   legacy `--system-size` flag is not passed), and the GUI displays the real
+   `partitions[].number` from `plan`.
 5. Confirmation — the target serial (or `ERASE`) must be typed.
 6. `install --json-events` — streamed progress, cancel via SIGTERM to the
    installer's process group (and every descendant, in case sudo's `use_pty`

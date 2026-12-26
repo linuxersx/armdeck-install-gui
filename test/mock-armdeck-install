@@ -17,11 +17,11 @@ JSON
 {"target":{"path":"/dev/sda","bus":"ufs","model":"UFS 3.1 128G","serial":"0x1234ABCD","size_bytes":137438953472,"tail_end":249999999},
  "userdata":{"path":"/dev/sda49","start":123456,"sectors":200000000},
  "installed":false,
- "sd":{"path":"/dev/mmcblk1","esp":"/dev/mmcblk1p1","system":"/dev/mmcblk1p2","data":"/dev/mmcblk1p3"},
- "system_image":{"path":"/mnt/sd/ARMDECKSYS","bytes":3221225472},
+ "sd":{"path":"/dev/mmcblk1","esp":"/dev/mmcblk1p1","system":"/dev/mmcblk1p2","data":"/dev/mmcblk1p2"},
+ "system_image":{"path":"/mnt/sd/ARMDECK/system/ARMDECKSYS.A","bytes":3221225472},
  "boot_source":{"path":"/mnt/sd/ARMDECK","bytes":40000000},
- "defaults":{"esp_size":"512M","system_size":"3G","data_size":"16G"},
- "constraints":{"min_esp_bytes":134217728,"min_system_bytes":3758096384,"min_data_bytes":4294967296,"min_userdata_bytes":8589934592},
+ "defaults":{"esp_size":"512M","system_size":"0G","data_size":"16G"},
+ "constraints":{"min_esp_bytes":134217728,"min_system_bytes":0,"min_data_bytes":4294967296,"min_userdata_bytes":8589934592},
  "missing_tools":""}
 JSON
     ;;
@@ -37,14 +37,13 @@ JSON
         *) shift ;;
       esac
     done
-    printf '{"target":"/dev/sda","esp_size_bytes":536870912,"system_size_bytes":3221225472,"data_size_bytes":17179869184,"userdata_size_bytes":96000000000,' 
+    printf '{"target":"/dev/sda","esp_size_bytes":536870912,"system_size_bytes":0,"data_size_bytes":17179869184,"userdata_size_bytes":96000000000,'
     cat <<'JSON'
 
  "partitions":[
   {"number":49,"name":"userdata","start":123456,"end":175000000,"type":"0700"},
-  {"number":51,"name":"ARMDECK_ESP","start":175000001,"end":176048384,"type":"EF00"},
-  {"number":52,"name":"ARMDECK","start":176048385,"end":182341632,"type":"0700"},
-  {"number":53,"name":"ARMDECK_DATA","start":182341633,"end":215900160,"type":"8300"}],
+  {"number":51,"name":"ESP","start":175000001,"end":176048384,"type":"EF00"},
+  {"number":52,"name":"ARMDECK","start":176048385,"end":215900160,"type":"8300"}],
  "serial":"0x1234ABCD","bus":"ufs","tail_end":249999999,
 JSON
     printf '"customize":{"locale":"%s","timezone":"%s","session":"%s","hostname":"%s","autologin":"%s"},\n' "$loc" "$tz" "$sess" "$host" "$auto"
@@ -83,6 +82,6 @@ JSON
     fi
     echo '{"event":"done","code":0,"backup":"/mnt/sd/armdeck-install-backup/mock"}'
     ;;
-  verify) echo '{"event":"verify","ok":true,"esp":"/dev/sda51","system":"/dev/sda52","data":"/dev/sda53"}' ;;
+  verify) echo '{"event":"verify","ok":true,"esp":"/dev/sda51","data":"/dev/sda52","rootfs":"/dev/sda52/system/ARMDECKSYS.A"}' ;;
   *) echo "mock: unsupported $cmd" >&2; exit 2 ;;
 esac

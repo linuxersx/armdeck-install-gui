@@ -554,7 +554,8 @@ lv_obj_t *Wizard::mk_spin_row(lv_obj_t *parent, const std::string &label,
     lv_obj_t *row = mk_row(parent);
     lv_obj_t *lbl = mk_label(row, label, m_font_body, C_TEXT, false);
     lv_obj_set_pos(lbl, px(10), px(10));
-    lv_obj_set_size(lbl, px(220), px(30));
+    lv_obj_set_size(lbl, lv_pct(68), px(34));
+    lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
     lv_obj_t *val = mk_label(row, "", m_font_body, C_TEXT, false);
     lv_obj_align(val, LV_ALIGN_RIGHT_MID, -px(78), 0);
     lv_obj_set_width(val, px(150));
@@ -832,7 +833,7 @@ void Wizard::buildPage()
     m_locale_lbl = m_tz_lbl = m_session_lbl = nullptr;
     m_hostname_ta = m_auto_lbl = nullptr;
     m_copy_home_lbl = m_clone_overlay_lbl = nullptr;
-    m_esp_lbl = m_sys_lbl = m_data_lbl = nullptr;
+    m_esp_lbl = m_data_lbl = nullptr;
     m_size_info = m_part_box = nullptr;
     m_confirm_ta = m_confirm_hint = nullptr;
     m_progress = m_progress_fill = m_progress_lbl = nullptr;
@@ -958,7 +959,7 @@ void Wizard::buildWelcomePage(lv_obj_t *page)
         "1. 选择内部存储目标盘",
         "2. 核对型号、容量与序列号",
         "3. 个性化设置（可全部保持默认）",
-        "4. 调整分区大小（默认 512M / 3G / 16G）",
+        "4. 调整分区大小（两分区：ESP + ARMDECK(btrfs)，默认 512M / 16G）",
         "5. 输入 serial 或 ERASE 确认",
         "6. 等待安装与校验完成",
     };
@@ -970,7 +971,7 @@ void Wizard::buildWelcomePage(lv_obj_t *page)
     lv_obj_t *readme = makeCard("安装必读", C_WARN);
     static const char *const readmeLines[] = {
         "- 开始安装前只读取磁盘信息，不会写入或修改磁盘。",
-        "- 安装会清空目标盘 userdata 之后的空间并新建分区，原有数据无法恢复，请先备份。",
+        "- 安装会在 userdata 之后创建两分区：ESP + ARMDECK(btrfs)（含系统与数据），原有数据无法恢复，请先备份。",
         "- 仅支持内置 eMMC / UFS / NVMe，需插入 ArmDeck SD 卡。",
         "- 安装过程中请勿断电、重启或拔出 SD 卡。",
         "- 个性化全部保持默认时，只写入 SDDM 自动登录配置，不修改 ARMDECKSYS。",
@@ -1075,15 +1076,17 @@ void Wizard::buildProbePage(lv_obj_t *page)
     s += "serial  " + m_serial + "\n";
     s += "userdata  " + ud.str("path") + "  (" + humanBytes(ud.integer("sectors") * 512) + ")\n";
     s += std::string("已安装  ") + (m_probe.boolean("installed") ? "是" : "否") + "\n\n";
-    if (!sd.empty())
-        s += "SD 来源  ESP " + sd.str("esp") + "  系统 " + sd.str("system") + "\n";
-    else
+    if (!sd.empty()) {
+        std::string sd_ar = sd.str("data");
+        if (sd_ar.empty()) sd_ar = sd.str("system");
+        s += "SD 来源  ESP " + sd.str("esp") + "  ARMDECK " + sd_ar + "\n";
+    } else {
         s += "SD 来源  未检测到 ArmDeck SD\n";
+    }
     s += "系统镜像  " + sys.str("path") + "  " + humanBytes(sys.integer("bytes")) + "\n";
     s += "启动文件  " + boot.str("path") + "  " + humanBytes(boot.integer("bytes")) + "\n";
     s += "约束  ESP >= " + humanBytes(con.integer("min_esp_bytes")) +
-         "，系统 >= " + humanBytes(con.integer("min_system_bytes")) +
-         "，DATA >= " + humanBytes(con.integer("min_data_bytes")) +
+         "，ARMDECK >= " + humanBytes(con.integer("min_data_bytes")) +
          "，userdata >= " + humanBytes(con.integer("min_userdata_bytes"));
     lv_label_set_text(m_probe_summary, s.c_str());
 
@@ -1159,8 +1162,8 @@ void Wizard::buildPersonalPage(lv_obj_t *page)
     lv_obj_t *note = mk_label(page,
         "自动登录默认开启；其余选项保持默认时，只写入 SDDM 自动登录配置（当前生产会话 taiji-compositor），ARMDECKSYS 原样复制。\n"
         "系统语言只影响系统 locale；太极自己的界面语言在太极设置里切换。\n"
-        "复制用户数据：从 SD 卡 ARMDECK_DATA 复制 /home 到内置存储，不复制或格式化原 Android userdata 分区；关闭时使用镜像自带干净 home。\n"
-        "复制系统配置：克隆 SD 卡 @overlay/upper，会带上旧系统配置，默认关闭。",
+        "复制用户数据：从 SD 卡 ARMDECK 分区复制 /home 到内置存储，不复制或格式化原 Android userdata 分区；关闭时使用镜像自带干净 home。\n"
+        "复制系统配置：克隆 SD 卡 @overlayA/@overlayB，会带上旧系统配置，默认关闭。",
         m_font_small, C_TEXT2, true);
     (void)note;
     mk_selector_row(page, "下一步", "进入分区大小", [this]() { doNext(); });
@@ -1169,8 +1172,7 @@ void Wizard::buildPersonalPage(lv_obj_t *page)
 void Wizard::buildSizesPage(lv_obj_t *page)
 {
     m_esp_lbl = mk_spin_row(page, "ESP 分区", &m_esp, m_min_esp, 8192, "MiB", [this]() { schedulePlan(); });
-    m_sys_lbl = mk_spin_row(page, "ARMDECK 分区", &m_sys, m_min_sys, 256, "GiB", [this]() { schedulePlan(); });
-    m_data_lbl = mk_spin_row(page, "DATA 分区", &m_data, m_min_data, 2048, "GiB", [this]() { schedulePlan(); });
+    m_data_lbl = mk_spin_row(page, "ARMDECK 分区（btrfs，含系统与数据）", &m_data, m_min_data, 2048, "GiB", [this]() { schedulePlan(); });
     auto bindNum = [this](lv_obj_t *lbl, int field) {
         if (!lbl) return;
         lv_obj_t *row = lv_obj_get_parent(lbl);
@@ -1178,8 +1180,7 @@ void Wizard::buildSizesPage(lv_obj_t *page)
         if (idx >= 0) m_focus[idx].on_ok = [this, field]() { startNumericEdit(field); };
     };
     bindNum(m_esp_lbl, 0);
-    bindNum(m_sys_lbl, 1);
-    bindNum(m_data_lbl, 2);
+    bindNum(m_data_lbl, 1);
     m_size_info = mk_label(page, "", m_font_small, C_TEXT2, true);
     m_part_box = mk_panel(page);
     lv_obj_set_width(m_part_box, lv_pct(100));
@@ -1215,10 +1216,10 @@ void Wizard::buildConfirmPage(lv_obj_t *page)
     if (!m_hostname.empty()) addPerson("hostname " + m_hostname);
     addPerson(m_autologin ? "自动登录：开启" : "自动登录：关闭");
     addPerson(m_copyHome
-                  ? "复制用户数据 /home：开启（从 SD 卡 ARMDECK_DATA 复制）"
+                  ? "复制用户数据 /home：开启（从 SD 卡 ARMDECK 分区复制）"
                   : "复制用户数据 /home：关闭（使用镜像默认干净 home）");
     addPerson(m_cloneOverlay
-                  ? "复制系统配置 overlay：开启（会带上旧系统配置）"
+                  ? "复制系统配置 overlay：开启（从 SD 卡 @overlayA/@overlayB 复制）"
                   : "复制系统配置 overlay：关闭");
     if (person.empty()) person = "全部保持镜像默认";
     bool removable = m_selected >= 0 && m_selected < (int)m_disks.size() && m_disks[m_selected].removable;
@@ -1235,7 +1236,7 @@ void Wizard::buildConfirmPage(lv_obj_t *page)
     lv_obj_t *sum = mk_label(card, summary, m_font_body, C_TEXT, true);
     (void)sum;
     lv_obj_t *warn = mk_label(page,
-        "将清空 userdata 之后的空间并创建 ARMDECK 分区，保留前部 userdata 数据区。\n"
+        "将清空 userdata 之后的空间并创建 ESP 与 ARMDECK（btrfs，含系统与数据）分区，保留前部 userdata 数据区。\n"
         "写入测试只在尾部待新建分区区域进行，不会改写保留的 userdata；仍建议先备份。\n"
         "此操作不可撤销。", m_font_small, C_DANGER, true);
     (void)warn;
@@ -1297,16 +1298,17 @@ void Wizard::buildInstallPage(lv_obj_t *page)
     m_done_panel = mk_obj(page);
     lv_obj_set_pos(m_done_panel, 0, 0);
     lv_obj_set_size(m_done_panel, lv_pct(100), lv_pct(100));
+    lv_obj_set_layout(m_done_panel, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(m_done_panel, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(m_done_panel, px(12), 0);
     lv_obj_add_flag(m_done_panel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *dpanel = mk_panel(m_done_panel);
     lv_obj_set_width(dpanel, lv_pct(100));
     lv_obj_set_height(dpanel, LV_SIZE_CONTENT);
     m_done_lbl = mk_label(dpanel, "", m_font_body, C_TEXT, true);
-    lv_obj_set_pos(dpanel, 0, 0);
     lv_obj_t *row = mk_obj(m_done_panel);
     lv_obj_set_width(row, lv_pct(100));
     lv_obj_set_height(row, px(54));
-    lv_obj_set_pos(row, 0, px(150));
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(row, px(12), 0);
     mk_button(row, "立即重启  (A / Enter)", [this]() { rebootNow(); }, true, px(220));
@@ -1321,7 +1323,7 @@ void Wizard::updateHeader()
         "将安装到检测到的内部存储；请确认目标盘正确。",
         "检查型号、序列号、SD 来源和系统镜像。",
         "所有选项都可以保持镜像默认；默认只写入 SDDM 自动登录配置，不修改 ARMDECKSYS。",
-        "默认 512 MiB / 3 GiB / 16 GiB；按下 A 输入数字，左右键微调。",
+        "两分区：ESP 512 MiB + ARMDECK(btrfs) 16 GiB；按下 A 输入数字，左右键微调。",
         "请确认目标盘；此操作会清空 userdata 之后的空间。",
         "安装期间不要断电或拔出 SD 卡。",
     };
@@ -1521,13 +1523,10 @@ void Wizard::probeTarget()
     m_serial = out["target"].str("serial");
     const Json &con = out["constraints"];
     long long me = (con.integer("min_esp_bytes") + 1048575) / 1048576;
-    long long ms = (con.integer("min_system_bytes") + (1LL << 30) - 1) / (1LL << 30);
     long long md = (con.integer("min_data_bytes") + (1LL << 30) - 1) / (1LL << 30);
     m_min_esp = (int)std::max(128LL, me);
-    m_min_sys = (int)std::max(1LL, ms);
     m_min_data = (int)std::max(4LL, md);
     if (m_esp < m_min_esp) m_esp = m_min_esp;
-    if (m_sys < m_min_sys) m_sys = m_min_sys;
     if (m_data < m_min_data) m_data = m_min_data;
     setBusy(false);
     setPage(PageProbe);
@@ -1556,7 +1555,6 @@ std::vector<std::string> Wizard::personalArgs() const
 std::vector<std::string> Wizard::sizeArgs() const
 {
     return {"--esp-size", std::to_string(m_esp) + "M",
-            "--system-size", std::to_string(m_sys) + "G",
             "--data-size", std::to_string(m_data) + "G"};
 }
 
@@ -2160,8 +2158,6 @@ void Wizard::numRange(int *minv, int *maxv, const char **unit) const
 {
     if (m_num_field == 0) {
         *minv = m_min_esp; *maxv = 8192; *unit = "MiB";
-    } else if (m_num_field == 1) {
-        *minv = m_min_sys; *maxv = 256; *unit = "GiB";
     } else {
         *minv = m_min_data; *maxv = 2048; *unit = "GiB";
     }
@@ -2171,8 +2167,7 @@ int Wizard::spinFieldByObj(lv_obj_t *o) const
 {
     if (!o) return -1;
     if (m_esp_lbl && lv_obj_is_valid(m_esp_lbl) && lv_obj_get_parent(m_esp_lbl) == o) return 0;
-    if (m_sys_lbl && lv_obj_is_valid(m_sys_lbl) && lv_obj_get_parent(m_sys_lbl) == o) return 1;
-    if (m_data_lbl && lv_obj_is_valid(m_data_lbl) && lv_obj_get_parent(m_data_lbl) == o) return 2;
+    if (m_data_lbl && lv_obj_is_valid(m_data_lbl) && lv_obj_get_parent(m_data_lbl) == o) return 1;
     return -1;
 }
 
@@ -2180,8 +2175,7 @@ void Wizard::numericRefreshLabel()
 {
     int minv, maxv; const char *unit = "";
     numRange(&minv, &maxv, &unit);
-    lv_obj_t *lbl = m_num_field == 0 ? m_esp_lbl :
-                    (m_num_field == 1 ? m_sys_lbl : m_data_lbl);
+    lv_obj_t *lbl = m_num_field == 0 ? m_esp_lbl : m_data_lbl;
     if (!lbl || !lv_obj_is_valid(lbl)) return;
     std::string num = m_num_text.empty() ? std::string("--") : m_num_text;
     std::string t = num + " " + (unit ? unit : "");
@@ -2217,7 +2211,7 @@ void Wizard::startNumericEdit(int field)
     if (m_num_open || m_overlay_open) return;
     if (m_edit_ta) hideKeyboard();
     m_num_field = field;
-    int cur = field == 0 ? m_esp : (field == 1 ? m_sys : m_data);
+    int cur = field == 0 ? m_esp : m_data;
     m_num_text = std::to_string(cur);
     m_num_fresh = true;
     m_num_open = true;
@@ -2234,14 +2228,12 @@ void Wizard::confirmNumericEdit()
     if (!m_num_open) return;
     int minv, maxv; const char *unit = "";
     numRange(&minv, &maxv, &unit);
-    int cur = m_num_field == 0 ? m_esp : (m_num_field == 1 ? m_sys : m_data);
+    int cur = m_num_field == 0 ? m_esp : m_data;
     int val = m_num_text.empty() ? cur : atoi(m_num_text.c_str());
     if (val < minv) val = minv;
     if (val > maxv) val = maxv;
-    lv_obj_t *lbl = m_num_field == 0 ? m_esp_lbl :
-                    (m_num_field == 1 ? m_sys_lbl : m_data_lbl);
+    lv_obj_t *lbl = m_num_field == 0 ? m_esp_lbl : m_data_lbl;
     if (m_num_field == 0) m_esp = val;
-    else if (m_num_field == 1) m_sys = val;
     else m_data = val;
     if (lbl && lv_obj_is_valid(lbl)) {
         char b[64];
@@ -2261,9 +2253,8 @@ void Wizard::confirmNumericEdit()
 void Wizard::cancelNumericEdit()
 {
     if (!m_num_open) return;
-    lv_obj_t *lbl = m_num_field == 0 ? m_esp_lbl :
-                    (m_num_field == 1 ? m_sys_lbl : m_data_lbl);
-    int val = m_num_field == 0 ? m_esp : (m_num_field == 1 ? m_sys : m_data);
+    lv_obj_t *lbl = m_num_field == 0 ? m_esp_lbl : m_data_lbl;
+    int val = m_num_field == 0 ? m_esp : m_data;
     int minv, maxv; const char *unit = "";
     numRange(&minv, &maxv, &unit);
     if (lbl && lv_obj_is_valid(lbl)) {

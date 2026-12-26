@@ -225,11 +225,10 @@ private:
     lv_obj_t *m_confirm_hint = nullptr;
     std::string m_confirm_text;
 
-    // sizes
-    int m_esp = 512, m_sys = 3, m_data = 16;
-    int m_min_esp = 128, m_min_sys = 1, m_min_data = 4;
+    // sizes (fixed layout: ESP + ARMDECK btrfs containing system and data)
+    int m_esp = 512, m_data = 16;
+    int m_min_esp = 128, m_min_data = 4;
     lv_obj_t *m_esp_lbl = nullptr;
-    lv_obj_t *m_sys_lbl = nullptr;
     lv_obj_t *m_data_lbl = nullptr;
     lv_obj_t *m_size_info = nullptr;
     lv_obj_t *m_part_box = nullptr;

@@ -126,6 +126,10 @@ private:
     void startInstall();
 
     std::string selectedTarget() const;
+    std::string systemImageSlot() const;
+    std::string systemImagePath() const;
+    long long systemImageBytes() const;
+    std::string systemImageSummary() const;
     bool targetUsable(const DiskInfo &d) const;
     std::string disabledReason(const DiskInfo &d) const;
     std::vector<std::string> personalArgs() const;

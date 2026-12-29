@@ -3,6 +3,7 @@
 #include <lvgl/font/lv_text.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -75,6 +76,26 @@ static std::string stepText(const std::string &id)
     if (id == "copy-home") return "复制 home";
     if (id == "seed-home") return "初始化 home";
     return id;
+}
+
+static std::string trimCopy(const std::string &s)
+{
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace((unsigned char)s[a])) a++;
+    while (b > a && std::isspace((unsigned char)s[b - 1])) b--;
+    return s.substr(a, b - a);
+}
+
+static std::string slotFromSystemImagePath(const std::string &pathIn)
+{
+    std::string path = trimCopy(pathIn);
+    size_t slash = path.find_last_of('/');
+    std::string base = slash == std::string::npos ? path : path.substr(slash + 1);
+    if (base.size() >= 2 && base[base.size() - 2] == '.') {
+        char c = (char)std::toupper((unsigned char)base.back());
+        if (c == 'A' || c == 'B') return std::string(1, c);
+    }
+    return "";
 }
 
 static std::string jsonText(const Json &v)
@@ -971,7 +992,9 @@ void Wizard::buildWelcomePage(lv_obj_t *page)
     lv_obj_t *readme = makeCard("安装必读", C_WARN);
     static const char *const readmeLines[] = {
         "- 开始安装前只读取磁盘信息，不会写入或修改磁盘。",
-        "- 安装会在 userdata 之后创建两分区：ESP + ARMDECK(btrfs)（含系统与数据），原有数据无法恢复，请先备份。",
+        "- 安装会缩小内置存储的 userdata 尾部空间，并在其后重建 ESP + ARMDECK 分区。",
+        "- /home、/var、/etc 的共享数据会保留；仍建议先备份重要数据。",
+        "- 目标初始只写入 ARMDECKSYS.A，首次 OTA 更新后才会生成 B 槽；即使当前运行的是 B 槽，也会把 B 槽系统镜像复制到目标 A 槽。",
         "- 仅支持内置 eMMC / UFS / NVMe，需插入 ArmDeck SD 卡。",
         "- 安装过程中请勿断电、重启或拔出 SD 卡。",
         "- 个性化全部保持默认时，只写入 SDDM 自动登录配置，不修改 ARMDECKSYS。",
@@ -1068,7 +1091,6 @@ void Wizard::buildProbePage(lv_obj_t *page)
     const Json &t = m_probe["target"];
     const Json &ud = m_probe["userdata"];
     const Json &sd = m_probe["sd"];
-    const Json &sys = m_probe["system_image"];
     const Json &boot = m_probe["boot_source"];
     const Json &con = m_probe["constraints"];
     s += "目标  " + t.str("path") + "  " + t.str("model") + "\n";
@@ -1083,11 +1105,13 @@ void Wizard::buildProbePage(lv_obj_t *page)
     } else {
         s += "SD 来源  未检测到 ArmDeck SD\n";
     }
-    s += "系统镜像  " + sys.str("path") + "  " + humanBytes(sys.integer("bytes")) + "\n";
+    s += systemImageSummary() + "\n";
     s += "启动文件  " + boot.str("path") + "  " + humanBytes(boot.integer("bytes")) + "\n";
+    long long minUd = con.integer("min_userdata_bytes");
+    if (minUd < (8LL << 30)) minUd = 8LL << 30;
     s += "约束  ESP >= " + humanBytes(con.integer("min_esp_bytes")) +
          "，ARMDECK >= " + humanBytes(con.integer("min_data_bytes")) +
-         "，userdata >= " + humanBytes(con.integer("min_userdata_bytes"));
+         "，userdata >= " + humanBytes(minUd);
     lv_label_set_text(m_probe_summary, s.c_str());
 
     std::string warn;
@@ -1162,7 +1186,7 @@ void Wizard::buildPersonalPage(lv_obj_t *page)
     lv_obj_t *note = mk_label(page,
         "自动登录默认开启；其余选项保持默认时，只写入 SDDM 自动登录配置（当前生产会话 taiji-compositor），ARMDECKSYS 原样复制。\n"
         "系统语言只影响系统 locale；太极自己的界面语言在太极设置里切换。\n"
-        "复制用户数据：从 SD 卡 ARMDECK 分区复制 /home 到内置存储，不复制或格式化原 Android userdata 分区；关闭时使用镜像自带干净 home。\n"
+        "复制用户数据：从 SD 卡 ARMDECK btrfs 分区复制 /home 到内置存储；不复制或格式化内置 userdata，/home、/var、/etc 的共享数据会保留。关闭时使用镜像自带干净 home。\n"
         "复制系统配置：克隆 SD 卡 @overlayA/@overlayB，会带上旧系统配置，默认关闭。",
         m_font_small, C_TEXT2, true);
     (void)note;
@@ -1227,7 +1251,8 @@ void Wizard::buildConfirmPage(lv_obj_t *page)
     summary += "目标盘  " + t.str("path") + "  " + t.str("model") +
                (removable ? "  （可移除介质）" : "") + "\n";
     summary += "serial  " + m_serial + "\n";
-    summary += "容量  " + humanBytes(t.integer("size_bytes")) + "\n\n";
+    summary += "容量  " + humanBytes(t.integer("size_bytes")) + "\n";
+    summary += systemImageSummary() + "\n\n";
     summary += "将创建的分区：\n" + parts + "\n";
     summary += "个性化：\n" + person;
     lv_obj_t *card = mk_panel(page);
@@ -1236,10 +1261,13 @@ void Wizard::buildConfirmPage(lv_obj_t *page)
     lv_obj_t *sum = mk_label(card, summary, m_font_body, C_TEXT, true);
     (void)sum;
     lv_obj_t *warn = mk_label(page,
-        "将清空 userdata 之后的空间并创建 ESP 与 ARMDECK（btrfs，含系统与数据）分区，保留前部 userdata 数据区。\n"
-        "写入测试只在尾部待新建分区区域进行，不会改写保留的 userdata；仍建议先备份。\n"
-        "此操作不可撤销。", m_font_small, C_DANGER, true);
+        "安装会缩小内置存储的 userdata 尾部空间，并在其后重建 ESP + ARMDECK 分区；/home、/var、/etc 的共享数据会保留。\n"
+        "目标初始只写入 ARMDECKSYS.A，首次 OTA 更新后才会生成 B 槽；即使当前运行的是 B 槽，也会把 B 槽系统镜像复制到目标 A 槽。\n"
+        "写入测试只在尾部待新建分区区域进行，不会改写保留的 userdata；仍建议先备份。此操作不可撤销。",
+        m_font_small, C_DANGER, true);
     (void)warn;
+    lv_obj_t *imglbl = mk_label(page, systemImageSummary(), m_font_small, C_TEXT2, true);
+    (void)imglbl;
     lv_obj_t *lbl = mk_label(page, "输入目标盘 serial 或 ERASE 继续：", m_font_small, C_TEXT2, true);
     (void)lbl;
     m_confirm_ta = mk_text_area(page, "serial", m_confirm_text, 64);
@@ -1324,7 +1352,7 @@ void Wizard::updateHeader()
         "检查型号、序列号、SD 来源和系统镜像。",
         "所有选项都可以保持镜像默认；默认只写入 SDDM 自动登录配置，不修改 ARMDECKSYS。",
         "两分区：ESP 512 MiB + ARMDECK(btrfs) 16 GiB；按下 A 输入数字，左右键微调。",
-        "请确认目标盘；此操作会清空 userdata 之后的空间。",
+        "请确认目标盘；安装会缩小 userdata 尾部空间并重建 ESP + ARMDECK，/home、/var、/etc 共享数据保留。",
         "安装期间不要断电或拔出 SD 卡。",
     };
     int i = std::max(0, std::min((int)PageCount - 1, m_page));
@@ -1463,6 +1491,38 @@ std::string Wizard::selectedTarget() const
     return m_disks[m_selected].path;
 }
 
+std::string Wizard::systemImagePath() const
+{
+    return trimCopy(m_probe["system_image"].str("path"));
+}
+
+long long Wizard::systemImageBytes() const
+{
+    const Json &sys = m_probe["system_image"];
+    return sys.type == Json::Object ? sys.integer("bytes") : 0;
+}
+
+std::string Wizard::systemImageSlot() const
+{
+    const Json &sys = m_probe["system_image"];
+    if (sys.type != Json::Object) return "";
+    if (sys.has("slot")) return trimCopy(sys.str("slot"));
+    return slotFromSystemImagePath(sys.str("path"));
+}
+
+std::string Wizard::systemImageSummary() const
+{
+    std::string path = systemImagePath();
+    if (path.empty()) return "将复制的源系统镜像：未检测到";
+    std::string slot = systemImageSlot();
+    std::string text = "将复制的源系统镜像：槽位 " + (slot.empty() ? std::string("未知") : slot) +
+                       "（" + path;
+    long long bytes = systemImageBytes();
+    if (bytes > 0) text += "，" + humanBytes(bytes);
+    text += "）";
+    return text;
+}
+
 void Wizard::loadDisks()
 {
     if (m_busy) return;
@@ -1522,10 +1582,12 @@ void Wizard::probeTarget()
     m_probe = out;
     m_serial = out["target"].str("serial");
     const Json &con = out["constraints"];
-    long long me = (con.integer("min_esp_bytes") + 1048575) / 1048576;
-    long long md = (con.integer("min_data_bytes") + (1LL << 30) - 1) / (1LL << 30);
-    m_min_esp = (int)std::max(128LL, me);
-    m_min_data = (int)std::max(4LL, md);
+    long long minEsp = con.integer("min_esp_bytes");
+    long long minData = con.integer("min_data_bytes");
+    long long me = minEsp > 0 ? (minEsp + 1048575) / 1048576 : 128;
+    long long md = minData > 0 ? (minData + (1LL << 30) - 1) / (1LL << 30) : 4;
+    m_min_esp = (int)std::max(1LL, me);
+    m_min_data = (int)std::max(1LL, md);
     if (m_esp < m_min_esp) m_esp = m_min_esp;
     if (m_data < m_min_data) m_data = m_min_data;
     setBusy(false);
@@ -1598,6 +1660,8 @@ void Wizard::refreshPlan()
     }
     long long userdata = out.integer("userdata_size_bytes");
     long long minUd = m_probe["constraints"].integer("min_userdata_bytes");
+    const long long kMinUserdata = 8LL << 30;
+    if (minUd < kMinUserdata) minUd = kMinUserdata;
     std::string info = "userdata 剩余：" + humanBytes(userdata);
     if (minUd > 0 && userdata < minUd) {
         m_planOk = false;
@@ -1720,7 +1784,7 @@ void Wizard::showDone()
     if (m_install_panel) lv_obj_add_flag(m_install_panel, LV_OBJ_FLAG_HIDDEN);
     if (m_done_panel) lv_obj_remove_flag(m_done_panel, LV_OBJ_FLAG_HIDDEN);
     if (m_done_lbl) {
-        std::string t = "安装完成，校验通过。\n\n备份目录：" +
+        std::string t = "安装完成，校验通过。\n目标已写入 ARMDECKSYS.A，首次 OTA 更新后才会生成 B 槽。\n\n备份目录：" +
             (m_backup.empty() ? std::string("（未返回备份目录）") : m_backup) +
             "\n\n请重启设备，在启动菜单选择「内置」条目。";
         lv_label_set_text(m_done_lbl, t.c_str());
@@ -2293,8 +2357,11 @@ bool Wizard::oskEnsureConnected()
 {
     if (m_osk_fd >= 0) return true;
     std::string path = oskSocketPath();
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return false;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;

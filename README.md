@@ -18,10 +18,14 @@ other ArmDeck GUI components.
 1. `disks --json` — pick an internal disk that is not removable, not the
    running system, not mounted, has `userdata`, and is not installed.
 2. `probe --target DEV --json` — target, SD source, system image and
-   `constraints` (partition size floors).  The fixed layout creates two
-   partitions after the retained front `userdata`: `ESP` and `ARMDECK`
-   (btrfs with system and data); the legacy `system_size` field is `0G`
-   and ignored.
+   `constraints` (partition size floors).  The probe page and confirmation
+   page show the selected source image as `将复制的源系统镜像：槽位 X（路径）`
+   using `system_image.slot`, with fallback to the `.A` / `.B` suffix of
+   `system_image.path` for older probes.  The fixed layout shrinks the tail
+   of `userdata` and creates `ESP` and `ARMDECK` (btrfs with system and
+   data); the target initially contains only `ARMDECKSYS.A` (even when the
+   SD boots from slot B).  The legacy `system_size` field and
+   `--system-size` flag are ignored/not passed.
 3. Personalisation — system locale, timezone, default Wayland session,
    optional hostname and autologin.  Locale/timezone/session/hostname default
    to "keep the image default"; autologin defaults to on for the production
@@ -29,8 +33,12 @@ other ArmDeck GUI components.
    `--no-autologin` so the installer writes an explicit SDDM override.
 4. Sizes — ESP and ARMDECK (btrfs, containing the system image and data);
    every change re-runs `plan` with `--esp-size` / `--data-size` only (the
-   legacy `--system-size` flag is not passed), and the GUI displays the real
-   `partitions[].number` from `plan`.
+   legacy `--system-size` flag is not passed), minimums come from
+   `probe.constraints` (`min_esp_bytes` / `min_data_bytes` /
+   `min_userdata_bytes`, with userdata kept at >= 8 GiB), and the GUI
+   displays the real `partitions[].number` from `plan`.  `install` never
+   passes `--system-image` unless a custom image is explicitly selected;
+   the backend chooses the current boot slot (A or B).
 5. Confirmation — the target serial (or `ERASE`) must be typed.
 6. `install --json-events` — streamed progress, cancel via SIGTERM to the
    installer's process group (and every descendant, in case sudo's `use_pty`

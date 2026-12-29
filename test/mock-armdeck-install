@@ -13,15 +13,21 @@ JSON
     ;;
   probe)
     if [ "${MOCK_PROBE_FAIL:-0}" = 1 ]; then echo "mock probe failure" >&2; exit 3; fi
-    cat <<'JSON'
+    slot=${MOCK_SLOT:-A}
+    sysimg="\"system_image\":{\"path\":\"/mnt/sd/ARMDECK/system/ARMDECKSYS.$slot\",\"bytes\":3221225472"
+    if [ "${MOCK_LEGACY_PROBE:-0}" != 1 ]; then
+      if [ "${MOCK_EMPTY_SLOT:-0}" = 1 ]; then sysimg="$sysimg,\"slot\":\"\""; else sysimg="$sysimg,\"slot\":\"$slot\""; fi
+    fi
+    sysimg="$sysimg}"
+    cat <<JSON
 {"target":{"path":"/dev/sda","bus":"ufs","model":"UFS 3.1 128G","serial":"0x1234ABCD","size_bytes":137438953472,"tail_end":249999999},
  "userdata":{"path":"/dev/sda49","start":123456,"sectors":200000000},
  "installed":false,
- "sd":{"path":"/dev/mmcblk1","esp":"/dev/mmcblk1p1","system":"/dev/mmcblk1p2","data":"/dev/mmcblk1p2"},
- "system_image":{"path":"/mnt/sd/ARMDECK/system/ARMDECKSYS.A","bytes":3221225472},
+ "sd":{"path":"/dev/mmcblk1","esp":"/dev/mmcblk1p1","data":"/dev/mmcblk1p2"},
+ $sysimg,
  "boot_source":{"path":"/mnt/sd/ARMDECK","bytes":40000000},
- "defaults":{"esp_size":"512M","system_size":"0G","data_size":"16G"},
- "constraints":{"min_esp_bytes":134217728,"min_system_bytes":0,"min_data_bytes":4294967296,"min_userdata_bytes":8589934592},
+ "defaults":{"esp_size":"512M","data_size":"16G"},
+ "constraints":{"min_esp_bytes":134217728,"min_data_bytes":4294967296,"min_userdata_bytes":8589934592},
  "missing_tools":""}
 JSON
     ;;
@@ -37,7 +43,7 @@ JSON
         *) shift ;;
       esac
     done
-    printf '{"target":"/dev/sda","esp_size_bytes":536870912,"system_size_bytes":0,"data_size_bytes":17179869184,"userdata_size_bytes":96000000000,'
+    printf '{"target":"/dev/sda","esp_size_bytes":536870912,"data_size_bytes":17179869184,"userdata_size_bytes":96000000000,'
     cat <<'JSON'
 
  "partitions":[

@@ -3,7 +3,7 @@
 # vendored LVGL used for its UI; no taiji payload files are used or installed.
 pkgname=armdeck-install-gui
 pkgver=0.1.0
-pkgrel=31
+pkgrel=32
 pkgdesc="ArmDeck install-to-internal-storage wizard (LVGL GUI)"
 arch=('aarch64')
 url="https://example.invalid/armdeck"
@@ -14,7 +14,7 @@ optdepends=(
   'noto-fonts-cjk: CJK fallback when the TaijiCJK font is not installed'
 )
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('40c7b7d709a36d63fdd3b2720ae4878be4ee5d4d6510a6cc590f04dffbc6b32d')
+sha256sums=('7f8c9686e8badeef591d474246d6ef1990e46ab0e1b8960b6243a3eb87419173')
 
 build() {
   cd "$srcdir/$pkgname-$pkgver"

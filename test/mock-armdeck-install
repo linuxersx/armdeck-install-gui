@@ -19,10 +19,17 @@ JSON
       if [ "${MOCK_EMPTY_SLOT:-0}" = 1 ]; then sysimg="$sysimg,\"slot\":\"\""; else sysimg="$sysimg,\"slot\":\"$slot\""; fi
     fi
     sysimg="$sysimg}"
+    reuse=false; [ "${MOCK_REUSE_EXISTING:-0}" = 1 ] && reuse=true
+    installed=false; [ "${MOCK_INSTALLED:-0}" = 1 ] && installed=true
+    android=false; [ "${MOCK_ANDROID_PRESENT:-0}" = 1 ] && android=true
+    android_linux=false; [ "${MOCK_ANDROID_LINUX:-0}" = 1 ] && android_linux=true
+    metadata=${MOCK_METADATA-/dev/sda12}
     cat <<JSON
 {"target":{"path":"/dev/sda","bus":"ufs","model":"UFS 3.1 128G","serial":"0x1234ABCD","size_bytes":137438953472,"tail_end":249999999},
  "userdata":{"path":"/dev/sda49","start":123456,"sectors":200000000},
- "installed":false,
+ "installed":$installed,
+ "reuse_existing":$reuse,
+ "android":{"present":$android,"linux_installed":$android_linux,"userdata":"/dev/sda17","userdata_bytes":212073263104,"userdata_fstype":"","metadata_candidates":"$metadata"},
  "sd":{"path":"/dev/mmcblk1","esp":"/dev/mmcblk1p1","data":"/dev/mmcblk1p2"},
  $sysimg,
  "boot_source":{"path":"/mnt/sd/ARMDECK","bytes":40000000},
@@ -32,7 +39,7 @@ JSON
 JSON
     ;;
   plan)
-    loc=keep; tz=keep; sess=keep; host=keep; auto=keep
+    loc=keep; tz=keep; sess=keep; host=keep; auto=keep; ad=unset
     while [ $# -gt 0 ]; do
       case "$1" in
         --locale) loc=$2; shift 2 ;;
@@ -40,10 +47,13 @@ JSON
         --session) sess=$2; shift 2 ;;
         --hostname) host=$2; shift 2 ;;
         --autologin) auto=1; shift ;;
+        --android-data=*) ad="${1#*=}"; shift ;;
+        --android-data) ad=$2; shift 2 ;;
         *) shift ;;
       esac
     done
-    printf '{"target":"/dev/sda","esp_size_bytes":536870912,"data_size_bytes":17179869184,"userdata_size_bytes":96000000000,'
+    reuse=false; [ "${MOCK_REUSE_EXISTING:-0}" = 1 ] && reuse=true
+    printf '{"target":"/dev/sda","reuse_existing":%s,"android_data":"%s","esp_size_bytes":536870912,"data_size_bytes":17179869184,"userdata_size_bytes":96000000000,' "$reuse" "$ad"
     cat <<'JSON'
 
  "partitions":[
@@ -56,11 +66,25 @@ JSON
     printf '"warnings":[]}\n'
     ;;
   install)
+    ad=""
+    for a in "$@"; do
+      case "$a" in --android-data=*) ad="${a#*=}" ;; esac
+    done
+    if [ "${MOCK_ANDROID_PRESENT:-0}" = 1 ] && [ "${MOCK_REUSE_EXISTING:-0}" != 1 ] && [ -z "$ad" ]; then
+      echo '{"event":"error","code":3,"message":"需要 --android-data=keep 或 --android-data=wipe"}'
+      exit 3
+    fi
     trap '[ -n "${MOCK_LOG:-}" ] && echo "cancelled" >> "$MOCK_LOG"; exit 143' TERM INT
     echo '{"event":"step","id":"write-test","state":"start"}'
     sleep 0.2
     echo '{"event":"step","id":"write-test","state":"done"}'
     echo '{"event":"backup","path":"/mnt/sd/armdeck-install-backup/mock"}'
+    if [ "$ad" = "wipe" ]; then
+      echo '{"event":"step","id":"android-wipe","state":"start"}'
+      sleep 0.2
+      echo '{"event":"android-wipe","status":"done"}'
+      echo '{"event":"step","id":"android-wipe","state":"done"}'
+    fi
     echo '{"event":"step","id":"partition","state":"start"}'
     sleep 0.2
     echo '{"event":"step","id":"partition","state":"done"}'

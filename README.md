@@ -22,27 +22,53 @@ other ArmDeck GUI components.
    page show the selected source image as `将复制的源系统镜像：槽位 X（路径）`
    using `system_image.slot`, with fallback to the `.A` / `.B` suffix of
    `system_image.path` for older probes.  The fixed layout shrinks the tail
-   of `userdata` and creates `ESP` and `ARMDECK` (btrfs with system and
-   data); the target initially contains only `ARMDECKSYS.A` (even when the
-   SD boots from slot B).  The legacy `system_size` field and
-   `--system-size` flag are ignored/not passed.
-3. Personalisation — system locale, timezone, default Wayland session,
+   of `userdata` in place (preserving its original GPT type/GUID and
+   PARTUUID) and creates `ESP` and `ARMDECK` (btrfs with system and data)
+   after it; the target initially contains only `ARMDECKSYS.A` (even when the
+   SD boots from slot B).  The probe also reports `reuse_existing` and
+   `android` (`present`, `userdata`, `userdata_bytes`, `metadata_candidates`
+   etc.); the GUI displays those fields directly as returned by the backend
+   and never assumes fixed `md_udc` / `metadata` paths.  The legacy
+   `system_size` field and `--system-size` flag are ignored/not passed.
+   When `reuse_existing=true`, the probe page shows the reuse notice and the
+   flow skips the Android data choice: existing ESP/ARMDECK partitions are
+   reused, `userdata` is untouched, and Android data is preserved.
+3. Android data choice (only when `reuse_existing=false` and
+   `android.present=true`) — two radio options are shown and neither is
+   selected by default; Next stays disabled until a choice is confirmed:
+   recommended **wipe** (`--android-data=wipe`, wipes Android apps/data,
+   keeps Android system, deletes Android metadata keys and zeroes the first
+   8 MiB of userdata; after repair, next Android boot should automatically
+   format/encrypt userdata and enter the system without a Recovery wipe) or
+   risky **keep** (`--android-data=keep`, shrinks userdata in place while
+   preserving its original GPT type/GUID and creates ESP/ARMDECK, overwrites
+   tail data, Android usually will not boot; ABL/LK uninstall can restore the
+   partition size but data integrity is not guaranteed; requires a secondary
+   risk confirmation).  When `android.present=false`, this page is skipped
+   and `--android-data` is not passed.
+4. Personalisation — system locale, timezone, default Wayland session,
    optional hostname and autologin.  Locale/timezone/session/hostname default
    to "keep the image default"; autologin defaults to on for the production
    Taiji session (`taiji-compositor.desktop`), and toggling it off passes
    `--no-autologin` so the installer writes an explicit SDDM override.
-4. Sizes — ESP and ARMDECK (btrfs, containing the system image and data);
-   every change re-runs `plan` with `--esp-size` / `--data-size` only (the
-   legacy `--system-size` flag is not passed), minimums come from
-   `probe.constraints` (`min_esp_bytes` / `min_data_bytes` /
-   `min_userdata_bytes`, with userdata kept at >= 8 GiB), and the GUI
-   displays the real `partitions[].number` from `plan`.  `install` never
-   passes `--system-image` unless a custom image is explicitly selected;
-   the backend chooses the current boot slot (A or B).
-5. Confirmation — the target serial (or `ERASE`) must be typed.
-6. `install --json-events` — streamed progress, cancel via SIGTERM to the
-   installer's process group (and every descendant, in case sudo's `use_pty`
-   put the installer in another group), no automatic reboot.
+5. Sizes — ESP and ARMDECK (btrfs, containing the system image and data);
+   every change re-runs `plan` with `--android-data=<mode>` (when selected),
+   `--esp-size` / `--data-size` only (the legacy `--system-size` flag is not
+   passed), minimums come from `probe.constraints` (`min_esp_bytes` /
+   `min_data_bytes` / `min_userdata_bytes`, with userdata kept at >= 8 GiB),
+   and the GUI displays the real `partitions[].number` from `plan`.
+   For the `userdata` row the GUI shows `保留原类型` instead of echoing the
+   plan JSON `type` (which may still be `0700`, `keep`, `preserve`, empty or
+   the original type); other partitions display their type normally.
+   `install` never passes `--system-image` unless a custom image is explicitly
+   selected; the backend chooses the current boot slot (A or B).
+6. Confirmation — the target serial (or `ERASE`) must be typed.
+7. `install --json-events` — streamed progress (including optional
+   `android-wipe` steps/events), cancel via SIGTERM to the installer's process
+   group (and every descendant, in case sudo's `use_pty` put the installer in
+   another group), no automatic reboot.  `--android-data=<mode>` is passed
+   when the Android choice was shown; it is omitted for reuse or non-Android
+   targets.
 
 Messages, choice lists and the cancel confirmation are drawn as in-window
 LVGL overlays, so they render identically under the Wayland/KMS session, a
@@ -56,6 +82,9 @@ keyboard continues to work as well.
 
 * B / Esc always goes back; on simple pages (welcome, probe, confirmation,
   partition sizes) A / Enter advances to the next step.
+* The Android data page shows two radio cards; Up/Down moves between the two
+  options and the Next row (disabled until a choice is made), A selects the
+  focused option, and choosing Keep opens a secondary risk confirmation.
 * The personalisation page uses a blue highlight bar for focus: Up/Down moves through
   the list rows, where the last row is "下一步 / 进入分区大小" (the footer Next
   button is hidden on this page); A opens the selected choice / edits

@@ -68,13 +68,14 @@ static std::string stepText(const std::string &id)
 {
     if (id == "write-test") return "写入测试";
     if (id == "partition") return "创建分区";
-    if (id == "format") return "格式化分区";
+    if (id == "format") return "格式化新分区";
     if (id == "copy-system") return "复制系统镜像";
     if (id == "customize") return "写入个性化配置";
     if (id == "verify") return "校验安装结果";
     if (id == "clone-overlay") return "复制 overlay";
     if (id == "copy-home") return "复制 home";
     if (id == "seed-home") return "初始化 home";
+    if (id == "android-wipe") return "处理 Android 数据";
     return id;
 }
 
@@ -96,6 +97,19 @@ static std::string slotFromSystemImagePath(const std::string &pathIn)
         if (c == 'A' || c == 'B') return std::string(1, c);
     }
     return "";
+}
+
+static std::string partitionTypeLabel(const Json &p)
+{
+    std::string name = trimCopy(p.str("name"));
+    std::string type = trimCopy(p.str("type"));
+    /* The new armdeck-install shrinks userdata in place and keeps its original
+     * GPT type/GUID.  Plan JSON may still carry the old 0700 value, or later
+     * "keep"/"preserve"; never present that as a real partition type. */
+    if (name == "userdata") return "保留原类型";
+    if (type.empty()) return "未指定";
+    if (type == "keep" || type == "preserve") return "保留原类型";
+    return type;
 }
 
 static std::string jsonText(const Json &v)
@@ -528,7 +542,7 @@ void Wizard::applyFocus()
 {
     bool overlay = m_overlay_open;
     bool rowsPage = !overlay && (m_page == PagePersonal || m_page == PageSizes ||
-                                  m_page == PageConfirm);
+                                  m_page == PageConfirm || m_page == PageAndroid);
     for (size_t i = 0; i < m_focus.size(); i++) {
         lv_obj_t *o = m_focus[i].obj;
         if (!o || !lv_obj_is_valid(o)) continue;
@@ -851,6 +865,9 @@ void Wizard::buildPage()
     m_welcome_page = nullptr;
     m_disk_cards.clear();
     m_probe_summary = m_probe_warn = nullptr;
+    m_android_wipe_row = m_android_keep_row = nullptr;
+    m_android_wipe_dot = m_android_keep_dot = nullptr;
+    m_android_next_row = nullptr;
     m_locale_lbl = m_tz_lbl = m_session_lbl = nullptr;
     m_hostname_ta = m_auto_lbl = nullptr;
     m_copy_home_lbl = m_clone_overlay_lbl = nullptr;
@@ -873,6 +890,7 @@ void Wizard::buildPage()
             case PageWelcome: buildWelcomePage(pageObj); break;
             case PageDisk: buildDiskPage(pageObj); break;
             case PageProbe: buildProbePage(pageObj); break;
+            case PageAndroid: buildAndroidPage(pageObj); break;
             case PagePersonal: buildPersonalPage(pageObj); break;
             case PageSizes: buildSizesPage(pageObj); break;
             case PageConfirm: buildConfirmPage(pageObj); break;
@@ -883,7 +901,7 @@ void Wizard::buildPage()
     // personalisation page "下一步" lives as the last list row instead.
     if (m_page != PageInstall) {
         addFocus(m_backBtn, FKind::Button, [this]() { doBack(); });
-        if (m_page != PagePersonal && m_page != PageSizes)
+        if (m_page != PagePersonal && m_page != PageSizes && m_page != PageAndroid)
             addFocus(m_nextBtn, FKind::Button, [this]() { doNext(); });
     }
     // Default focus by page.
@@ -894,6 +912,8 @@ void Wizard::buildPage()
         // focus first spin row: find it
         for (size_t i = 0; i < m_focus.size(); i++)
             if (m_focus[i].kind == FKind::Spin) { m_focus_idx = (int)i; break; }
+    } else if (m_page == PageAndroid && !m_focus.empty()) {
+        m_focus_idx = 0;
     } else if (m_page == PageInstall && m_cancel_btn) {
         int idx = focusIndexByObj(m_cancel_btn);
         if (idx >= 0) m_focus_idx = idx;
@@ -992,7 +1012,7 @@ void Wizard::buildWelcomePage(lv_obj_t *page)
     lv_obj_t *readme = makeCard("安装必读", C_WARN);
     static const char *const readmeLines[] = {
         "- 开始安装前只读取磁盘信息，不会写入或修改磁盘。",
-        "- 安装会缩小内置存储的 userdata 尾部空间，并在其后重建 ESP + ARMDECK 分区。",
+        "- 安装会原地缩小 userdata 尾部空间（保留原 GPT 类型/GUID），并在其后新建 ESP + ARMDECK 分区。",
         "- /home、/var、/etc 的共享数据会保留；仍建议先备份重要数据。",
         "- 目标初始只写入 ARMDECKSYS.A，首次 OTA 更新后才会生成 B 槽；即使当前运行的是 B 槽，也会把 B 槽系统镜像复制到目标 A 槽。",
         "- 仅支持内置 eMMC / UFS / NVMe，需插入 ArmDeck SD 卡。",
@@ -1093,11 +1113,28 @@ void Wizard::buildProbePage(lv_obj_t *page)
     const Json &sd = m_probe["sd"];
     const Json &boot = m_probe["boot_source"];
     const Json &con = m_probe["constraints"];
+    const Json &android = m_probe["android"];
     s += "目标  " + t.str("path") + "  " + t.str("model") + "\n";
     s += "总线  " + t.str("bus") + "    容量  " + humanBytes(t.integer("size_bytes")) + "\n";
     s += "serial  " + m_serial + "\n";
     s += "userdata  " + ud.str("path") + "  (" + humanBytes(ud.integer("sectors") * 512) + ")\n";
-    s += std::string("已安装  ") + (m_probe.boolean("installed") ? "是" : "否") + "\n\n";
+    s += std::string("已安装  ") + (m_probe.boolean("installed") ? "是" : "否");
+    if (reuseExisting()) s += "    布局  复用现有 ESP + ARMDECK（不调整 userdata）";
+    else s += "    布局  新建 ESP + ARMDECK（原地缩小 userdata 尾部，保留原 GPT 类型/GUID）";
+    s += "\n";
+    if (android.isObject() && !android.empty()) {
+        if (android.boolean("present")) {
+            s += "Android  已检测到  userdata " + android.str("userdata") +
+                 "  (" + humanBytes(android.integer("userdata_bytes")) + ")";
+            if (android.boolean("linux_installed")) s += "  Linux 已安装";
+            s += "\n";
+            std::string meta = jsonText(android["metadata_candidates"]);
+            if (!meta.empty()) s += "Android metadata 候选  " + meta + "\n";
+        } else {
+            s += "Android  未检测到\n";
+        }
+    }
+    s += "\n";
     if (!sd.empty()) {
         std::string sd_ar = sd.str("data");
         if (sd_ar.empty()) sd_ar = sd.str("system");
@@ -1114,8 +1151,20 @@ void Wizard::buildProbePage(lv_obj_t *page)
          "，userdata >= " + humanBytes(minUd);
     lv_label_set_text(m_probe_summary, s.c_str());
 
+    if (reuseExisting()) {
+        lv_obj_t *reuse = mk_label(page,
+            "检测到已有 ArmDeck 内置结构，将复用现有 ESP/ARMDECK 分区，不调整 userdata，Android 数据保留。",
+            m_font_body, C_WARN, true);
+        (void)reuse;
+    } else if (needsAndroidChoice()) {
+        lv_obj_t *hint = mk_label(page,
+            "下一步需要选择 Android 数据处理方式：清空 Android 数据（推荐）或保留 Android 数据（风险选项）。",
+            m_font_small, C_WARN, true);
+        (void)hint;
+    }
+
     std::string warn;
-    if (m_probe.boolean("installed"))
+    if (m_probe.boolean("installed") && !reuseExisting())
         warn += "已检测到内置 Linux。V1 不支持重装；请使用 update-boot 更新启动文件。\n";
     std::string missing = jsonText(m_probe["missing_tools"]);
     if (!missing.empty()) warn += "缺少工具：" + missing + "\n";
@@ -1123,6 +1172,84 @@ void Wizard::buildProbePage(lv_obj_t *page)
     if (!m_serial.empty()) warn += "安装时需输入 serial：" + m_serial + "\n";
     m_probe_warn = mk_label(page, warn, m_font_small, C_WARN, true);
     if (warn.empty()) lv_obj_add_flag(m_probe_warn, LV_OBJ_FLAG_HIDDEN);
+}
+
+void Wizard::buildAndroidPage(lv_obj_t *page)
+{
+    lv_obj_t *intro = mk_label(page,
+        "检测到目标盘包含 Android 数据。请选择处理方式（必须明确选择，默认不选中）：",
+        m_font_body, C_TEXT, true);
+    (void)intro;
+
+    auto addOption = [&](bool keep, const std::string &title, const std::string &body) {
+        lv_obj_t *card = mk_panel(page);
+        lv_obj_set_width(card, lv_pct(100));
+        lv_obj_set_height(card, LV_SIZE_CONTENT);
+        lv_obj_set_layout(card, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(card, px(6), 0);
+
+        lv_obj_t *head = mk_obj(card);
+        lv_obj_set_width(head, lv_pct(100));
+        lv_obj_set_height(head, LV_SIZE_CONTENT);
+        lv_obj_set_layout(head, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(head, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(head, px(10), 0);
+
+        lv_obj_t *radio = mk_obj(head);
+        lv_obj_set_size(radio, px(20), px(20));
+        lv_obj_set_style_radius(radio, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_border_width(radio, 2, 0);
+        lv_obj_set_style_border_color(radio, lv_color_hex(C_TEXT2), 0);
+        lv_obj_set_style_bg_opa(radio, LV_OPA_TRANSP, 0);
+        lv_obj_t *dot = mk_obj(radio);
+        lv_obj_set_size(dot, px(10), px(10));
+        lv_obj_center(dot);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(dot, lv_color_hex(C_ACCENT), 0);
+        lv_obj_set_style_bg_opa(dot, LV_OPA_TRANSP, 0);
+
+        lv_obj_t *tl = mk_label(head, title, m_font_body, C_TEXT, true);
+        lv_obj_set_flex_grow(tl, 1);
+        lv_obj_set_width(tl, 0);
+        lv_obj_t *bl = mk_label(card, body, m_font_small, C_TEXT2, true);
+        lv_obj_set_width(bl, lv_pct(100));
+
+        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(card, focus_click_cb, LV_EVENT_CLICKED, this);
+        addFocus(card, FKind::Row, [this, keep]() {
+            if (keep) confirmAndroidKeep();
+            else selectAndroidMode("wipe");
+        });
+        if (keep) {
+            m_android_keep_row = card;
+            m_android_keep_dot = dot;
+        } else {
+            m_android_wipe_row = card;
+            m_android_wipe_dot = dot;
+        }
+    };
+
+    addOption(false,
+        "A. 推荐：清空 Android 数据（Android 系统保留，可正常启动）",
+        "- 会清空 Android 应用和数据\n"
+        "- Android 系统本身保留\n"
+        "- 会删除 Android metadata 加密密钥并清零 userdata 前 8 MiB\n"
+        "- 修复后下次启动 Android 应自动格式化/加密 userdata 并进入系统，不需要 Recovery 再清空\n"
+        "- 清空的数据无法恢复");
+    addOption(true,
+        "B. 保留 Android 数据（风险选项）",
+        "- 不会主动清空 Android 数据\n"
+        "- 为新建 ESP + ARMDECK 会原地缩小 userdata 尾部空间（保留原 GPT 类型/GUID）\n"
+        "- 被划给 ESP/ARMDECK 的尾部区域会覆盖其中的 Android 数据，覆盖后无法恢复\n"
+        "- 安装后 Android 通常无法启动\n"
+        "- 之后通过 ABL/LK“卸载内部储存 Linux”可以恢复 userdata 分区大小，未被覆盖区域的数据通常会保留，但无法保证全部文件完整，已被覆盖部分不能恢复\n"
+        "- 请先备份重要数据");
+
+    lv_obj_t *nextLbl = mk_selector_row(page, "下一步", "继续个性化设置", [this]() { doNext(); });
+    m_android_next_row = nextLbl ? lv_obj_get_parent(nextLbl) : nullptr;
+    refreshAndroidChoice();
 }
 
 void Wizard::buildPersonalPage(lv_obj_t *page)
@@ -1186,7 +1313,7 @@ void Wizard::buildPersonalPage(lv_obj_t *page)
     lv_obj_t *note = mk_label(page,
         "自动登录默认开启；其余选项保持默认时，只写入 SDDM 自动登录配置（当前生产会话 taiji-compositor），ARMDECKSYS 原样复制。\n"
         "系统语言只影响系统 locale；太极自己的界面语言在太极设置里切换。\n"
-        "复制用户数据：从 SD 卡 ARMDECK btrfs 分区复制 /home 到内置存储；不复制或格式化内置 userdata，/home、/var、/etc 的共享数据会保留。关闭时使用镜像自带干净 home。\n"
+        "复制用户数据：从 SD 卡 ARMDECK btrfs 分区复制 /home 到内置存储；不会改写内置 userdata，/home、/var、/etc 的共享数据会保留。关闭时使用镜像自带干净 home。\n"
         "复制系统配置：克隆 SD 卡 @overlayA/@overlayB，会带上旧系统配置，默认关闭。",
         m_font_small, C_TEXT2, true);
     (void)note;
@@ -1221,8 +1348,9 @@ void Wizard::buildConfirmPage(lv_obj_t *page)
     const Json &t = m_probe["target"];
     for (const Json &o : m_plan["partitions"].items()) {
         char line[256];
+        std::string typeLabel = partitionTypeLabel(o);
         snprintf(line, sizeof(line), "p%lld  %s  (%s)\n",
-                 o.integer("number"), o.str("name").c_str(), o.str("type").c_str());
+                 o.integer("number"), o.str("name").c_str(), typeLabel.c_str());
         parts += line;
     }
     std::string person;
@@ -1239,6 +1367,12 @@ void Wizard::buildConfirmPage(lv_obj_t *page)
         addPerson("session " + m_session_values[m_session_idx]);
     if (!m_hostname.empty()) addPerson("hostname " + m_hostname);
     addPerson(m_autologin ? "自动登录：开启" : "自动登录：关闭");
+    if (needsAndroidChoice() && !m_androidMode.empty())
+        addPerson(m_androidMode == "wipe"
+                      ? "Android 数据：清空（推荐，Android 系统保留）"
+                      : "Android 数据：保留（风险选项）");
+    if (reuseExisting())
+        addPerson("内置结构：复用现有 ESP/ARMDECK（不调整 userdata，Android 数据保留）");
     addPerson(m_copyHome
                   ? "复制用户数据 /home：开启（从 SD 卡 ARMDECK 分区复制）"
                   : "复制用户数据 /home：关闭（使用镜像默认干净 home）");
@@ -1260,11 +1394,23 @@ void Wizard::buildConfirmPage(lv_obj_t *page)
     lv_obj_set_height(card, LV_SIZE_CONTENT);
     lv_obj_t *sum = mk_label(card, summary, m_font_body, C_TEXT, true);
     (void)sum;
-    lv_obj_t *warn = mk_label(page,
-        "安装会缩小内置存储的 userdata 尾部空间，并在其后重建 ESP + ARMDECK 分区；/home、/var、/etc 的共享数据会保留。\n"
-        "目标初始只写入 ARMDECKSYS.A，首次 OTA 更新后才会生成 B 槽；即使当前运行的是 B 槽，也会把 B 槽系统镜像复制到目标 A 槽。\n"
-        "写入测试只在尾部待新建分区区域进行，不会改写保留的 userdata；仍建议先备份。此操作不可撤销。",
-        m_font_small, C_DANGER, true);
+    std::string warnText;
+    if (reuseExisting()) {
+        warnText =
+            "检测到已有 ArmDeck 内置结构，将复用现有 ESP/ARMDECK 分区，不调整 userdata，Android 数据保留。\n"
+            "目标初始只写入 ARMDECKSYS.A，首次 OTA 更新后才会生成 B 槽；即使当前运行的是 B 槽，也会把 B 槽系统镜像复制到目标 A 槽。\n"
+            "仍建议先备份重要数据。此操作不可撤销。";
+    } else {
+        warnText =
+            "安装会原地缩小内置存储的 userdata 尾部空间（保留原 GPT 类型/GUID），并在其后新建 ESP + ARMDECK 分区；/home、/var、/etc 的共享数据会保留。\n"
+            "目标初始只写入 ARMDECKSYS.A，首次 OTA 更新后才会生成 B 槽；即使当前运行的是 B 槽，也会把 B 槽系统镜像复制到目标 A 槽。\n";
+        if (m_androidMode == "wipe")
+            warnText += "Android 数据：会清空 Android 应用和数据（Android 系统保留），会删除 Android metadata 加密密钥并清零 userdata 前 8 MiB；修复后下次启动 Android 应自动格式化/加密 userdata 并进入系统，不需要 Recovery 再清空；清空的数据无法恢复。\n";
+        else if (m_androidMode == "keep")
+            warnText += "Android 数据：保留数据（风险选项）；原地缩小 userdata 尾部并新建 ESP/ARMDECK 时，被划给 ESP/ARMDECK 的尾部区域会覆盖 Android 数据，安装后 Android 通常无法启动；之后可通过 ABL/LK“卸载内部储存 Linux”恢复 userdata 分区大小，但无法保证数据完整。\n";
+        warnText += "写入测试只在尾部待新建分区区域进行，不会改写保留的 userdata；仍建议先备份。此操作不可撤销。";
+    }
+    lv_obj_t *warn = mk_label(page, warnText, m_font_small, C_DANGER, true);
     (void)warn;
     lv_obj_t *imglbl = mk_label(page, systemImageSummary(), m_font_small, C_TEXT2, true);
     (void)imglbl;
@@ -1345,20 +1491,25 @@ void Wizard::buildInstallPage(lv_obj_t *page)
 
 void Wizard::updateHeader()
 {
-    static const char *titles[] = {"初始设置", "内部存储", "确认目标盘", "个性化设置", "分区大小", "危险确认", "安装到内置存储"};
+    static const char *titles[] = {"初始设置", "内部存储", "确认目标盘", "Android 数据", "个性化设置", "分区大小", "危险确认", "安装到内置存储"};
     static const char *subs[] = {
         "第一次安装需要完成几项步骤，请先阅读安装说明与必读文档。",
         "将安装到检测到的内部存储；请确认目标盘正确。",
         "检查型号、序列号、SD 来源和系统镜像。",
+        "请选择如何处理 Android 应用和数据；必须明确选择后才能继续。",
         "所有选项都可以保持镜像默认；默认只写入 SDDM 自动登录配置，不修改 ARMDECKSYS。",
         "两分区：ESP 512 MiB + ARMDECK(btrfs) 16 GiB；按下 A 输入数字，左右键微调。",
-        "请确认目标盘；安装会缩小 userdata 尾部空间并重建 ESP + ARMDECK，/home、/var、/etc 共享数据保留。",
+        "请确认目标盘；安装会原地缩小 userdata 尾部空间（保留原 GPT 类型/GUID）并新建 ESP + ARMDECK，/home、/var、/etc 共享数据保留。",
         "安装期间不要断电或拔出 SD 卡。",
     };
     int i = std::max(0, std::min((int)PageCount - 1, m_page));
+    bool needAndroid = needsAndroidChoice();
+    int total = needAndroid ? 8 : 7;
+    int shown = i + 1;
+    if (!needAndroid && i > (int)PageAndroid) shown -= 1;
     if (m_step) {
         char b[64];
-        snprintf(b, sizeof(b), "第 %d / 7 步", i + 1);
+        snprintf(b, sizeof(b), "第 %d / %d 步", shown, total);
         lv_label_set_text(m_step, b);
     }
     if (m_title) lv_label_set_text(m_title, titles[i]);
@@ -1434,7 +1585,7 @@ void Wizard::updateNav()
         lv_obj_set_pos(m_nextBtn, m_winW - mx - nw, footer_y);
     }
     if (m_nextBtn) {
-        if (m_page == PagePersonal || m_page == PageSizes) {
+        if (m_page == PagePersonal || m_page == PageSizes || m_page == PageAndroid) {
             lv_obj_add_flag(m_nextBtn, LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_obj_remove_flag(m_nextBtn, LV_OBJ_FLAG_HIDDEN);
@@ -1443,8 +1594,12 @@ void Wizard::updateNav()
                 enabled = enabled && m_selected >= 0 && m_selected < (int)m_disks.size() &&
                           targetUsable(m_disks[m_selected]);
             } else if (m_page == PageProbe) {
+                bool installedBlock = m_probe.boolean("installed") && !reuseExisting();
                 enabled = enabled && jsonText(m_probe["missing_tools"]).empty() &&
-                          !m_probe.boolean("installed") && !m_probe["sd"].empty();
+                          !installedBlock && !m_probe["sd"].empty();
+            } else if (m_page == PageAndroid) {
+                enabled = enabled &&
+                          (m_androidMode == "wipe" || m_androidMode == "keep");
             } else if (m_page == PageSizes) {
                 enabled = enabled && m_planOk;
             } else if (m_page == PageConfirm) {
@@ -1489,6 +1644,58 @@ std::string Wizard::selectedTarget() const
 {
     if (m_selected < 0 || m_selected >= (int)m_disks.size()) return "";
     return m_disks[m_selected].path;
+}
+
+bool Wizard::reuseExisting() const
+{
+    return m_probe.boolean("reuse_existing");
+}
+
+bool Wizard::needsAndroidChoice() const
+{
+    return !reuseExisting() && m_probe["android"].boolean("present");
+}
+
+void Wizard::refreshAndroidChoice()
+{
+    auto setDot = [&](lv_obj_t *dot, bool on) {
+        if (!dot || !lv_obj_is_valid(dot)) return;
+        lv_obj_set_style_bg_opa(dot, on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    };
+    setDot(m_android_wipe_dot, m_androidMode == "wipe");
+    setDot(m_android_keep_dot, m_androidMode == "keep");
+    if (m_android_next_row && lv_obj_is_valid(m_android_next_row))
+        updateFocusEnabled(m_android_next_row, !m_androidMode.empty());
+}
+
+void Wizard::selectAndroidMode(const std::string &mode)
+{
+    if (mode != "wipe" && mode != "keep") return;
+    m_androidMode = mode;
+    refreshAndroidChoice();
+    updateNav();
+}
+
+void Wizard::confirmAndroidKeep()
+{
+    if (m_overlay_open) return;
+    showOverlay("确认保留 Android 数据？",
+        "保留 Android 数据是风险选项：为新建 ESP + ARMDECK 会原地缩小 userdata 尾部空间（保留原 GPT 类型/GUID），尾部区域会覆盖其中的 Android 数据且无法恢复，安装后 Android 通常无法启动；之后可通过 ABL/LK“卸载内部储存 Linux”恢复 userdata 分区大小，但无法保证数据完整。\n"
+        "请确认已备份重要数据，并了解被覆盖部分不能恢复。",
+        {"返回", "确认保留"}, 0, [this](int result) {
+            if (result == 1) {
+                m_androidMode = "keep";
+                refreshAndroidChoice();
+                updateNav();
+            }
+        });
+}
+
+std::vector<std::string> Wizard::androidArgs() const
+{
+    if (m_androidMode == "wipe" || m_androidMode == "keep")
+        return {"--android-data=" + m_androidMode};
+    return {};
 }
 
 std::string Wizard::systemImagePath() const
@@ -1580,6 +1787,7 @@ void Wizard::probeTarget()
         return;
     }
     m_probe = out;
+    m_androidMode.clear();
     m_serial = out["target"].str("serial");
     const Json &con = out["constraints"];
     long long minEsp = con.integer("min_esp_bytes");
@@ -1632,6 +1840,8 @@ void Wizard::refreshPlan()
         return;
     }
     std::vector<std::string> args = {"plan", "--target", target, "--json"};
+    std::vector<std::string> aa = androidArgs();
+    args.insert(args.end(), aa.begin(), aa.end());
     std::vector<std::string> sa = sizeArgs();
     args.insert(args.end(), sa.begin(), sa.end());
     std::vector<std::string> pa = personalArgs();
@@ -1651,8 +1861,9 @@ void Wizard::refreshPlan()
         lv_obj_update_layout(m_part_box);
         for (const Json &o : out["partitions"].items()) {
             char line[256];
+            std::string typeLabel = partitionTypeLabel(o);
             snprintf(line, sizeof(line), "p%lld   %s   (%s)   %.0f - %.0f",
-                     o.integer("number"), o.str("name").c_str(), o.str("type").c_str(),
+                     o.integer("number"), o.str("name").c_str(), typeLabel.c_str(),
                      o.number("start"), o.number("end"));
             lv_obj_t *l = mk_label(m_part_box, line, m_font_small, C_TEXT, false);
             lv_obj_set_width(l, lv_pct(100));
@@ -1662,13 +1873,20 @@ void Wizard::refreshPlan()
     long long minUd = m_probe["constraints"].integer("min_userdata_bytes");
     const long long kMinUserdata = 8LL << 30;
     if (minUd < kMinUserdata) minUd = kMinUserdata;
-    std::string info = "userdata 剩余：" + humanBytes(userdata);
+    std::string info = out.boolean("reuse_existing")
+        ? "复用现有 ESP + ARMDECK 分区，不调整 userdata，Android 数据保留。\nuserdata 剩余："
+        : "userdata 剩余：";
+    info += humanBytes(userdata);
     if (minUd > 0 && userdata < minUd) {
         m_planOk = false;
         info += "　不足：至少需要 " + humanBytes(minUd);
     } else if (minUd > 0) {
         info += "　（下限 " + humanBytes(minUd) + "）";
     }
+    std::string ad = out.str("android_data");
+    if (ad == "wipe") info += "\nAndroid 数据：清空";
+    else if (ad == "keep") info += "\nAndroid 数据：保留（风险选项）";
+    else if (ad == "unset") info += "\nAndroid 数据：未选择";
     const Json &cust = out["customize"];
     std::vector<std::string> changed;
     std::string loc = cust.str("locale"), tz = cust.str("timezone");
@@ -1709,8 +1927,15 @@ void Wizard::startInstall()
     std::string target = selectedTarget();
     std::string token = m_confirm_text;
     if (target.empty() || token.empty()) return;
+    if (needsAndroidChoice() && m_androidMode.empty()) {
+        notify("需要选择 Android 数据处理方式",
+               "请返回上一步选择清空 Android 数据（推荐）或保留 Android 数据（风险选项）。");
+        return;
+    }
     std::vector<std::string> args = {"install", "--target", target, "--yes",
         "--confirm-wipe", token, "--json-events"};
+    std::vector<std::string> aa = androidArgs();
+    args.insert(args.end(), aa.begin(), aa.end());
     std::vector<std::string> sa = sizeArgs();
     args.insert(args.end(), sa.begin(), sa.end());
     std::vector<std::string> pa = personalArgs();
@@ -1739,7 +1964,6 @@ void Wizard::startInstall()
     }
     updateHeader();
     updateNav();
-    if (m_step) lv_label_set_text(m_step, "第 7 / 7 步");
 }
 
 void Wizard::resetInstallUi()
@@ -1784,7 +2008,11 @@ void Wizard::showDone()
     if (m_install_panel) lv_obj_add_flag(m_install_panel, LV_OBJ_FLAG_HIDDEN);
     if (m_done_panel) lv_obj_remove_flag(m_done_panel, LV_OBJ_FLAG_HIDDEN);
     if (m_done_lbl) {
-        std::string t = "安装完成，校验通过。\n目标已写入 ARMDECKSYS.A，首次 OTA 更新后才会生成 B 槽。\n\n备份目录：" +
+        std::string t = std::string("安装完成，校验通过。\n") +
+            (reuseExisting()
+                 ? "已复用现有 ESP/ARMDECK 分区，不调整 userdata，Android 数据保留。\n"
+                 : "目标已写入 ARMDECKSYS.A，首次 OTA 更新后才会生成 B 槽。\n") +
+            "\n备份目录：" +
             (m_backup.empty() ? std::string("（未返回备份目录）") : m_backup) +
             "\n\n请重启设备，在启动菜单选择「内置」条目。";
         lv_label_set_text(m_done_lbl, t.c_str());
@@ -1846,6 +2074,8 @@ void Wizard::retryInstall()
     if (target.empty()) return;
     std::vector<std::string> args = {"install", "--target", target, "--yes",
         "--confirm-wipe", m_confirm_text, "--json-events", "--resume"};
+    std::vector<std::string> aa = androidArgs();
+    args.insert(args.end(), aa.begin(), aa.end());
     std::vector<std::string> sa = sizeArgs();
     args.insert(args.end(), sa.begin(), sa.end());
     std::vector<std::string> pa = personalArgs();
@@ -2088,10 +2318,19 @@ void Wizard::doNext()
                 targetUsable(m_disks[m_selected]))
                 probeTarget();
             break;
-        case PageProbe:
+        case PageProbe: {
+            bool installedBlock = m_probe.boolean("installed") && !reuseExisting();
             if (jsonText(m_probe["missing_tools"]).empty() &&
-                !m_probe.boolean("installed") && !m_probe["sd"].empty())
+                !installedBlock && !m_probe["sd"].empty())
+                setPage(needsAndroidChoice() ? PageAndroid : PagePersonal);
+            break;
+        }
+        case PageAndroid:
+            if (m_androidMode == "wipe" || m_androidMode == "keep")
                 setPage(PagePersonal);
+            else
+                notify("请选择 Android 数据处理方式",
+                       "必须明确选择清空 Android 数据（推荐）或保留 Android 数据（风险选项）后才能继续。");
             break;
         case PagePersonal:
             if (!m_hostname.empty() && !validHostname(m_hostname)) {
@@ -2126,7 +2365,10 @@ void Wizard::doBack()
     } else if (m_page == PageWelcome) {
         if (m_quit) m_quit();
     } else {
-        setPage(m_page - 1);
+        int prev = m_page - 1;
+        if (m_page == PagePersonal && !needsAndroidChoice()) prev = PageProbe;
+        if (prev == PageAndroid && !needsAndroidChoice()) prev = PageProbe;
+        setPage(prev);
     }
 }
 
@@ -2632,6 +2874,34 @@ void Wizard::onKey(int key, const char *text)
                     std::function<void()> cb = it.on_ok;
                     if (cb) cb();
                 }
+            }
+            return;
+        }
+        return;
+    }
+    if (m_page == PageAndroid) {
+        if (key == K_BACK) { doBack(); return; }
+        if (key == K_UP || key == K_DOWN) {
+            int n = (int)m_focus.size();
+            if (n <= 0) return;
+            int dir = key == K_DOWN ? 1 : -1;
+            int idx = m_focus_idx;
+            for (int tries = 0; tries < n; tries++) {
+                idx = (idx + dir + n) % n;
+                lv_obj_t *o = m_focus[idx].obj;
+                if (o == m_backBtn || o == m_nextBtn) continue;
+                if (!m_focus[idx].enabled) continue;
+                m_focus_idx = idx;
+                applyFocus();
+                return;
+            }
+            return;
+        }
+        if (key == K_OK) {
+            if (m_focus_idx >= 0 && m_focus_idx < (int)m_focus.size() &&
+                m_focus[m_focus_idx].enabled) {
+                std::function<void()> cb = m_focus[m_focus_idx].on_ok;
+                if (cb) cb();
             }
             return;
         }

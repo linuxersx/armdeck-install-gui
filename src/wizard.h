@@ -29,7 +29,7 @@ public:
     void editObject(lv_obj_t *obj);
 
 private:
-    enum Page { PageWelcome, PageDisk, PageProbe, PagePersonal, PageSizes, PageConfirm, PageInstall, PageCount };
+    enum Page { PageWelcome, PageDisk, PageProbe, PageAndroid, PagePersonal, PageSizes, PageConfirm, PageInstall, PageCount };
     enum class FKind { Button, Row, Text, Spin };
 
     struct FocusItem {
@@ -80,6 +80,7 @@ private:
     void buildWelcomePage(lv_obj_t *page);
     void buildDiskPage(lv_obj_t *page);
     void buildProbePage(lv_obj_t *page);
+    void buildAndroidPage(lv_obj_t *page);
     void buildPersonalPage(lv_obj_t *page);
     void buildSizesPage(lv_obj_t *page);
     void buildConfirmPage(lv_obj_t *page);
@@ -126,6 +127,12 @@ private:
     void startInstall();
 
     std::string selectedTarget() const;
+    bool reuseExisting() const;
+    bool needsAndroidChoice() const;
+    void selectAndroidMode(const std::string &mode);
+    void confirmAndroidKeep();
+    void refreshAndroidChoice();
+    std::vector<std::string> androidArgs() const;
     std::string systemImageSlot() const;
     std::string systemImagePath() const;
     long long systemImageBytes() const;
@@ -254,6 +261,14 @@ private:
     // probe
     lv_obj_t *m_probe_summary = nullptr;
     lv_obj_t *m_probe_warn = nullptr;
+
+    // Android data handling (when reuse_existing=false and android.present=true)
+    std::string m_androidMode; /* "", "wipe", "keep" */
+    lv_obj_t *m_android_wipe_row = nullptr;
+    lv_obj_t *m_android_keep_row = nullptr;
+    lv_obj_t *m_android_wipe_dot = nullptr;
+    lv_obj_t *m_android_keep_dot = nullptr;
+    lv_obj_t *m_android_next_row = nullptr;
 
     // disk
     lv_obj_t *m_disk_card_lbl = nullptr;
